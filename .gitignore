@@ -1,0 +1,33 @@
+# Python
+__pycache__/
+*.py[cod]
+build/
+dist/
+wheels/
+*.egg-info/
+.pytest_cache/
+
+# Ambientes virtuais
+.venv/
+venv/
+
+# PyCharm
+.idea/
+
+# Configurações locais e credenciais
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Bancos de dados e backups
+*.db
+*.dom
+*.bak
+*.backup
+*.log
+
+# Arquivos temporários
+*.tmp
+*.swp
