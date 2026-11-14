@@ -1,0 +1,148 @@
+# IBD-5: preparação da operação diária
+
+Este procedimento ainda depende de validação no SQL Anywhere de laboratório e na VPS. Os exemplos não criam tarefas nem alteram permissões. Nunca coloque senha, chave SSH ou snapshot no repositório, na linha de comando ou no log.
+
+## Preparação do ambiente
+
+Instale Python 3.12 e `uv`. Use `uv sync --locked` na raiz do projeto; na VPS,
+`uv sync --locked --no-dev` é suficiente para executar o serviço. Em uma
+verificação sem instalação, use `uv sync --locked --dry-run --offline`. Confirme
+que o driver ODBC do SQL Anywhere está instalado somente no Windows que fará a
+extração. O pacote não possui entrypoint genérico: execute os módulos indicados
+abaixo com o Python da `.venv`.
+
+O painel demo usa `IBD_WEB_ENV=development`, `IBD_WEB_DATA_MODE=demo`,
+`IBD_WEB_USER`, `IBD_WEB_PASSWORD` e `IBD_WEB_SESSION_SECRET` sintéticos e
+locais. Inicie com `python -m uvicorn integracao_bd_dominio.web:get_app --factory
+--host 127.0.0.1 --port 8000`. Para o painel persistente, configure
+`IBD_WEB_DATA_MODE=persistent`, `IBD_SQLITE_PATH` absoluto e as variáveis de
+autenticação; em produção, também `IBD_WEB_ENV=production` e HTTPS na borda.
+Login, relatórios e PDFs requerem autenticação. Em férias e ASOs, **Exportar PDF**
+mantém os filtros visíveis. Não faça fallback para demo em caso de falha do SQLite.
+
+## Fluxo e comandos
+
+1. No Windows, `python -B -m integracao_bd_dominio.sender` lê a configuração, abre uma conexão ODBC, ativa isolamento `snapshot`, extrai e valida o JSON v1, fecha a conexão, publica o arquivo local e o envia por SFTP. O retorno sem erro significa envio concluído ou carga do mesmo dia já enviada.
+2. Na VPS, `python -B -m integracao_bd_dominio.sync --inbox /srv/ibd/inbox --database /var/lib/ibd/panel.sqlite3` importa arquivos publicados. A importação é transacional; arquivos inválidos seguem para quarentena. O painel lê a última importação válida.
+3. `python -B -m integracao_bd_dominio.maintenance backup --database /var/lib/ibd/panel.sqlite3 --backup-dir /var/backups/ibd` cria um backup SQLite consistente e validado.
+4. `python -B -m integracao_bd_dominio.maintenance prune --inbox /srv/ibd/inbox --database /var/lib/ibd/panel.sqlite3 --backup-dir /var/backups/ibd` aplica a retenção. No Windows, use também `--sender-dir` com os caminhos apropriados para reter arquivos locais.
+
+Use o interpretador da `.venv` e caminhos absolutos. Nunca passe credenciais em argumentos. Os diretórios precisam existir antes da execução, fora do repositório. O sender registra apenas status, horário e UUID em `sender.status.json`; o importador faz o mesmo em `receiver.status.json`. Configure monitoramento para status de falha, ausência de nova importação e idade dos dados no painel.
+
+## Configuração do Windows
+
+Configure variáveis no contexto da conta de serviço, em armazenamento protegido pelo sistema. Exemplo de **nomes** para desenvolvimento com mocks, sem valores operacionais:
+
+```text
+IBD_DB_SERVER, IBD_DB_NAME, IBD_DB_DRIVER, IBD_DB_HOST
+IBD_DB_USER, IBD_DB_PASSWORD
+IBD_APPROVED_DB_SERVER, IBD_APPROVED_DB_NAME, IBD_APPROVED_DB_HOST
+IBD_DB_READ_ONLY_VERIFIED, IBD_DB_SNAPSHOT_ISOLATION_VERIFIED
+IBD_SNAPSHOT_OUTPUT_DIR
+IBD_SFTP_HOST, IBD_SFTP_USER, IBD_SFTP_PORT
+IBD_SFTP_KEY_FILE, IBD_SFTP_KNOWN_HOSTS, IBD_SFTP_REMOTE_DIRECTORY
+IBD_APPROVED_SFTP_HOST, IBD_APPROVED_SFTP_USER, IBD_APPROVED_REMOTE_DIRECTORY
+```
+
+Exemplo de configuração **local de desenvolvimento**, deliberadamente bloqueada para conexão real:
+
+```powershell
+$env:IBD_DB_READ_ONLY_VERIFIED = 'no'
+$env:IBD_DB_SNAPSHOT_ISOLATION_VERIFIED = 'no'
+$env:IBD_DB_SERVER = 'LAB_FICTICIO'
+$env:IBD_DB_NAME = 'dados_sinteticos'
+$env:IBD_DB_HOST = 'localhost'
+$env:IBD_SFTP_HOST = 'example.invalid'
+$env:IBD_SFTP_REMOTE_DIRECTORY = '/private/inbox'
+```
+
+Exemplo de **inventário de produção** para preenchimento no cofre/gerenciador de configuração, nunca em arquivo versionado:
+
+```text
+Origem aprovada: IBD_APPROVED_DB_SERVER / IBD_APPROVED_DB_NAME / IBD_APPROVED_DB_HOST
+Conta de leitura: IBD_DB_USER / IBD_DB_PASSWORD (segredo protegido)
+Destino aprovado: IBD_APPROVED_SFTP_HOST / IBD_APPROVED_SFTP_USER / IBD_APPROVED_REMOTE_DIRECTORY
+Identidade SSH: IBD_SFTP_KEY_FILE / IBD_SFTP_KNOWN_HOSTS (arquivos protegidos)
+Verificações pendentes: IBD_DB_READ_ONLY_VERIFIED / IBD_DB_SNAPSHOT_ISOLATION_VERIFIED
+```
+
+Para produção, preencha os valores aprovados fora do projeto. Os campos `IBD_APPROVED_*` devem coincidir exatamente com origem e destino configurados. Defina as duas verificações `IBD_DB_*_VERIFIED=yes` **somente** depois de comprovar em laboratório a conta exclusiva de leitura e o suporte ao isolamento. São declarações operacionais, não uma verificação automática do banco. A chave privada e `known_hosts` devem ser arquivos separados, fora do projeto, com ACL restrita. Cadastre a host key por canal confiável e compare a impressão digital; o transporte exige `StrictHostKeyChecking=yes`. Verifique ACL do diretório de saída e da conta que executa a tarefa.
+
+No Task Scheduler, crie uma tarefa diária com ação `C:\caminho\projeto\.venv\Scripts\python.exe`, argumentos `-B -m integracao_bd_dominio.sender` e pasta inicial do projeto. Execute com conta dedicada, sem sessão interativa, e configure **não iniciar uma nova instância** se a anterior estiver em execução. Programe após a janela de atualização do Domínio. O lock no diretório de saída também rejeita concorrência. Um envio interrompido é tentado novamente com o mesmo arquivo validado; uma falha anterior à geração exige nova extração. Uma reexecução depois de envio bem-sucedido no mesmo dia UTC não duplica o envio. Se a tarefa falhar, alerte e reexecute após corrigir a causa; não desabilite host key nem troque o destino para contornar o erro.
+
+## Isolamento das leituras
+
+A CLI usa uma conexão nova com autocommit desativado. Antes do primeiro `SELECT`, executa `SET TEMPORARY OPTION isolation_level = 'snapshot'`; as consultas de empresas, funcionários, férias, ASOs e conferência de contagens ocorrem na mesma visão lógica. O `rollback` final encerra a transação de leitura mesmo em falha, e a conexão é fechada antes do SFTP. O código não executa transação de escrita. Na instalação SQL Anywhere, confirme que `allow_snapshot_isolation` está habilitado, que a opção é aceita pela conta de leitura, e que alterações concorrentes não geram contagens inconsistentes. A falha de configuração interrompe a extração. **AUD-09 continua pendente de teste real controlado**; `IBD_DB_SNAPSHOT_ISOLATION_VERIFIED=yes` só deve ser definido depois desse teste.
+
+## VPS: agendamento proposto
+
+Exemplo para revisão da equipe de infraestrutura (não instalar automaticamente):
+
+```ini
+# /etc/systemd/system/ibd-import.service
+[Unit]
+Description=Importacao local de snapshots IBD-5
+[Service]
+Type=oneshot
+User=ibd-import
+Group=ibd-import
+UMask=0077
+WorkingDirectory=/opt/ibd/app
+ExecStart=/opt/ibd/app/.venv/bin/python -B -m integracao_bd_dominio.sync --inbox /srv/ibd/inbox --database /var/lib/ibd/panel.sqlite3
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=/srv/ibd/inbox /var/lib/ibd
+
+# /etc/systemd/system/ibd-import.timer
+[Unit]
+Description=Importacao diaria IBD-5
+[Timer]
+OnCalendar=*-*-* 04:00:00
+Persistent=true
+RandomizedDelaySec=5m
+[Install]
+WantedBy=timers.target
+```
+
+Defina fuso e janela de envio antes de ativar. Um timer separado, após a importação, executa `maintenance backup` e depois `maintenance prune`; não faça a retenção se o backup falhar. O serviço `oneshot` e os locks rejeitam concorrência. `Persistent=true` recupera uma execução perdida após reinício. Repetir a importação do mesmo UUID é idempotente. Monitore `receiver.status.json` e a data da última sincronização; atraso não deve provocar fallback para demonstração.
+
+Exemplo de serviço de manutenção, a ser agendado por timer separado após a janela de importação:
+
+```ini
+[Unit]
+Description=Backup e retencao IBD-5
+[Service]
+Type=oneshot
+User=ibd-import
+Group=ibd-import
+UMask=0077
+WorkingDirectory=/opt/ibd/app
+ExecStart=/opt/ibd/app/.venv/bin/python -B -m integracao_bd_dominio.maintenance backup --database /var/lib/ibd/panel.sqlite3 --backup-dir /var/backups/ibd
+ExecStart=/opt/ibd/app/.venv/bin/python -B -m integracao_bd_dominio.maintenance prune --inbox /srv/ibd/inbox --database /var/lib/ibd/panel.sqlite3 --backup-dir /var/backups/ibd
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=/srv/ibd/inbox /var/lib/ibd /var/backups/ibd
+```
+
+`systemd` executa os dois `ExecStart` na ordem em `Type=oneshot` e não executa a retenção se o backup falhar. Programe timer semelhante ao de importação, em horário posterior, sem sobreposição operacional.
+
+## Retenção, backup e restauração
+
+Padrões configuráveis: snapshots recebidos 30 dias (`IBD_RETENTION_SNAPSHOT_DAYS`), quarentena 14 dias (`IBD_RETENTION_QUARANTINE_DAYS`), backups 90 dias (`IBD_RETENTION_BACKUP_DAYS`), mínimo de 2 backups (`IBD_RETENTION_KEEP_BACKUPS`). Valores de 1 a 3650 são aceitos; mesmo se a configuração pedir 1, a retenção preserva pelo menos **dois backups comprovadamente íntegros**, quando existirem. Cada backup nomeado é verificado com `PRAGMA integrity_check`, conexão SQLite somente leitura e presença de um snapshot válido. Backups corrompidos não contam para o mínimo. Se houver apenas um íntegro, ele é preservado sem limite de idade; se nenhum for íntegro, nenhum backup é excluído. Falha inconclusiva de leitura ou verificação interrompe a retenção antes das exclusões. O comando também preserva o UUID atualmente importado e o arquivo de snapshot mais recente. Só remove arquivos com nomes próprios do projeto dentro dos diretórios autorizados, após adquirir locks. Status atual não é apagado; arquivamento ou rotação do diário do sistema fica a cargo da infraestrutura, sem dados pessoais. Backups devem ser copiados para armazenamento privado separado da VPS, com retenção e restauração testadas pela equipe operacional. **`integrity_check` não substitui um teste real de restauração**; execute restaurações periódicas em ambiente isolado e confirme os relatórios.
+
+Restauração exige parada do painel, importador, timer e processos que possam abrir SQLite. Confirme os caminhos e execute:
+
+```text
+python -B -m integracao_bd_dominio.maintenance restore --backup-file /var/backups/ibd/panel-AAAA.sqlite3 --database /var/lib/ibd/panel.sqlite3 --backup-dir /var/backups/ibd --inbox /srv/ibd/inbox --offline-confirmed
+```
+
+Use o nome real gerado pelo comando de backup (o exemplo acima é ilustrativo). A restauração valida o backup com `PRAGMA integrity_check`, cria cópia prévia do SQLite atual e faz substituição atômica. Se a cópia prévia falhar, não substitui o banco. Verifique o UUID, a última importação e as páginas do painel antes de reiniciar. Restaurar uma versão antiga pode exigir reimportar um snapshot mais recente ainda presente no inbox. Não use a restauração com serviço web ativo; o marcador `--offline-confirmed` é uma confirmação operacional, não detecta todos os leitores.
+
+## Permissões e proveniência pendentes de verificação na VPS
+
+- Conta SFTP dedicada: chave restrita, destino fixo, sem shell quando viável; grava apenas no inbox. Verifique proprietário, modo e ausência de links simbólicos no inbox e arquivos recebidos. O importador precisa ter acesso aos arquivos; ajuste grupo/ACL de modo restrito e configure `IBD_INBOX_OWNER_UID` conforme o proprietário real. Teste publicação atômica `.part` → `.snapshot.json` no mesmo filesystem.
+- Conta importadora: lê inbox e quarentena; escreve SQLite, quarentena, status e backups. Os diretórios privados devem ser protegidos contra outras contas. Verifique a topologia de permissões com a conta real; o código faz verificações POSIX parciais, e ACLs Windows exigem inspeção externa.
+- Conta web: acesso de leitura somente ao SQLite e seus diretórios; **sem acesso de escrita ao inbox, quarentena, backup, chave SSH ou `known_hosts`**. Teste a leitura SQLite nessa configuração antes do deploy, inclusive necessidade de arquivos auxiliares e permissões do diretório. A aplicação não possui endpoint de importação.
+- Confira dono, modo, ACL, montagem, backup fora da VPS, retenção dos backups externos, NTP, alertas e política de logs. UUID e horário não provam a origem; a proveniência depende da conta SFTP e isolamento verificados.
+
+**Bloqueios antes da implantação:** a conta Domínio existente foi autorizada pelo cliente, mas tem privilégios superiores à leitura; é necessária uma conta exclusiva de SELECT validada. O isolamento `snapshot` não foi homologado no SQL Anywhere real. A classificação da situação funcional e o modelo de acesso a todas as empresas ainda precisam de validação explícita do cliente. ACL/identidade das contas e permissões Linux não foram verificadas; leitura do SQLite pela conta web, agendamentos, monitoramento, restauração e backup externo ainda não foram exercitados na VPS. AUD-05/06/09 dependem dessas evidências operacionais. Não há parecer de prontidão para produção.

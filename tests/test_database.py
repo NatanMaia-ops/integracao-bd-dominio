@@ -76,3 +76,23 @@ def test_open_connection_closes_connection_on_error():
         raise RuntimeError("Erro simulado")
 
     fake_connection.close.assert_called_once()
+
+
+def test_connect_uses_optional_lab_authentication():
+    fake_connect = MagicMock()
+    config = DatabaseConfig(
+        server="IBD_ATUAL",
+        database="contabil_atual",
+        driver="SQL Anywhere 17",
+        user="leitor_sintetico",
+        password="segredo_sintetico",
+        host="127.0.0.1",
+    )
+
+    connect(config, connect_fn=fake_connect)
+
+    fake_connect.assert_called_once_with(
+        "Driver={SQL Anywhere 17};ServerName=IBD_ATUAL;"
+        "DatabaseName=contabil_atual;Host=127.0.0.1;"
+        "UID=leitor_sintetico;PWD=segredo_sintetico"
+    )

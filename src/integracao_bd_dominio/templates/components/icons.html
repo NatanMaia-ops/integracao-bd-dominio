@@ -1,0 +1,17 @@
+{% macro icon(name) -%}
+<svg class="app-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+{% if name == 'grid' %}<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/>
+{% elif name == 'calendar' %}<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M7 3v4M17 3v4M3 10h18"/>
+{% elif name == 'heart' %}<path d="M20.8 8.4c0 4.8-8.8 10.6-8.8 10.6S3.2 13.2 3.2 8.4a4.6 4.6 0 0 1 8.8-1.8 4.6 4.6 0 0 1 8.8 1.8Z"/><path d="M7 11h3l1.3-2 2 4 1.2-2H17"/>
+{% elif name == 'building' %}<rect x="4" y="3" width="16" height="18" rx="2"/><path d="M9 21v-4h6v4M8 8h2M14 8h2M8 12h2M14 12h2"/>
+{% elif name == 'clock' %}<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>
+{% elif name == 'download' %}<path d="M12 3v12m-4-4 4 4 4-4M4 17v3h16v-3"/>
+{% elif name == 'filter' %}<path d="M4 5h16M7 12h10M10 19h4"/>
+{% elif name == 'info' %}<circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/>
+{% elif name == 'alert' %}<path d="m12 3 10 18H2L12 3Z"/><path d="M12 9v5M12 17h.01"/>
+{% elif name == 'logout' %}<path d="M10 4H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h5M14 7l5 5-5 5M8 12h11"/>
+{% elif name == 'shield' %}<path d="M12 2 4 5v6c0 5 3 8 8 11 5-3 8-6 8-11V5l-8-3Z"/><path d="m9 12 2 2 4-4"/>
+{% elif name == 'layers' %}<path d="m12 2 9 5-9 5-9-5 9-5ZM3 12l9 5 9-5M3 17l9 5 9-5"/>
+{% endif %}
+</svg>
+{%- endmacro %}

@@ -1,2 +1,1 @@
-def main() -> None:
-    print("Hello from integracao-bd-dominio!")
+"""Integração BD Domínio: consultas, snapshots e painel de relatórios."""

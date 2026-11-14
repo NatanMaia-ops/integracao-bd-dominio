@@ -6,6 +6,8 @@ dist/
 wheels/
 *.egg-info/
 .pytest_cache/
+.ruff_cache/
+.uv-cache/
 
 # Ambientes virtuais
 .venv/
@@ -20,13 +22,26 @@ venv/
 !.env.example
 *.pem
 *.key
+*.p12
+*.pfx
+id_rsa
+id_ecdsa
+id_ed25519
+known_hosts
 
 # Bancos de dados e backups
 *.db
+*.sqlite
+*.sqlite3
+*.sqlite3-*
+*.snapshot.json
 *.dom
 *.bak
 *.backup
 *.log
+*.status.json
+*.invalid
+*.part
 
 # Arquivos temporários
 *.tmp

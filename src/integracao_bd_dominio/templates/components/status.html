@@ -1,0 +1,9 @@
+{% macro badge(value) -%}
+{% set normalized = (value or 'desconhecida') | lower %}
+{% if normalized in ['vencido', 'prazo vencido'] %}{% set tone = 'danger' %}
+{% elif normalized in ['próximo do vencimento', 'próximas do prazo', 'afastado'] %}{% set tone = 'warning' %}
+{% elif normalized in ['no prazo', 'ativo'] %}{% set tone = 'success' %}
+{% elif normalized == 'informação ausente' %}{% set tone = 'muted' %}
+{% else %}{% set tone = 'neutral' %}{% endif %}
+<span class="status-badge status-{{ tone }}">{{ value or 'Desconhecida' }}</span>
+{%- endmacro %}

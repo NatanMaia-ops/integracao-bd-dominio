@@ -6,12 +6,16 @@ from integracao_bd_dominio.config import DatabaseConfig
 
 
 def build_connection_string(config: DatabaseConfig) -> str:
-    # Credenciais (UID/PWD) ficam fora desta etapa: autenticação ainda pendente.
-    return (
+    connection_string = (
         f"Driver={{{config.driver}}};"
         f"ServerName={config.server};"
         f"DatabaseName={config.database}"
     )
+    if config.host is not None:
+        connection_string += f";Host={config.host}"
+    if config.user is not None:
+        connection_string += f";UID={config.user};PWD={config.password}"
+    return connection_string
 
 
 def connect(config: DatabaseConfig, connect_fn: Callable[[str], Any] | None = None):

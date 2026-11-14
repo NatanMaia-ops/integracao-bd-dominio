@@ -1,0 +1,14 @@
+{% extends "base.html" %}
+{% from "components/icons.html" import icon %}
+{% block title %}Visão geral{% endblock %}
+{% block content %}
+<div class="page-heading"><div><p class="eyebrow">VISÃO GERAL</p><h1>Painel de relatórios</h1><p class="page-subtitle">Indicadores para acompanhar prazos e pendências.</p></div><span class="update-pill">{{ icon('clock') }} {{ metrics.update_state }}</span></div>
+<div class="metrics-grid">
+  <a class="metric-card" href="/vacations"><span class="metric-icon metric-blue">{{ icon('building') }}</span><span class="metric-label">Empresas</span><strong>{{ metrics.companies }}</strong><span class="metric-foot">Empresas no conjunto atual</span></a>
+  <a class="metric-card" href="/vacations?status=pr%C3%B3ximas+do+prazo"><span class="metric-icon metric-amber">{{ icon('calendar') }}</span><span class="metric-label">Férias próximas do prazo</span><strong>{{ metrics.vacations }}</strong><span class="metric-foot">Janela de alerta: 40 dias</span></a>
+  <a class="metric-card" href="/asos?status=vencido"><span class="metric-icon metric-red">{{ icon('alert') }}</span><span class="metric-label">ASOs vencidos</span><strong>{{ metrics.overdue }}</strong><span class="metric-foot">Ativos e afastados</span></a>
+  <a class="metric-card" href="/asos?status=pr%C3%B3ximo+do+vencimento"><span class="metric-icon metric-sky">{{ icon('heart') }}</span><span class="metric-label">ASOs próximos do vencimento</span><strong>{{ metrics.upcoming }}</strong><span class="metric-foot">Janela de alerta: 30 dias</span></a>
+</div>
+{% if metrics.unclassified_overdue %}<div class="notice notice-warning" role="alert">{{ icon('alert') }} <span><strong>{{ metrics.unclassified_overdue }} ASO(s) com vencimento passado e situação funcional desconhecida.</strong> <a href="/asos?status=situa%C3%A7%C3%A3o+funcional+desconhecida">Revisar registros</a>.</span></div>{% endif %}
+<div class="dashboard-bottom"><section class="surface quick-links"><div class="section-heading"><h2>Acesso rápido</h2><span>Relatórios consolidados</span></div><a href="/vacations">{{ icon('calendar') }} <span><strong>Relatório de férias</strong><small>Períodos, prazos e programação</small></span><span class="link-arrow">›</span></a><a href="/asos">{{ icon('heart') }} <span><strong>Relatório de ASOs</strong><small>Vencimentos e informações ausentes</small></span><span class="link-arrow">›</span></a></section><section class="surface sync-card"><div class="section-heading"><h2>Atualização dos dados</h2></div><div class="sync-symbol">{{ icon('clock') }}</div><p class="sync-label">Última sincronização</p><strong>{{ metrics.last_sync }}</strong><p class="sync-note">{{ 'Dados fictícios. Nenhuma sincronização com o Domínio.' if meta.mode == 'demo' else metrics.update_state }}</p></section></div>
+{% endblock %}

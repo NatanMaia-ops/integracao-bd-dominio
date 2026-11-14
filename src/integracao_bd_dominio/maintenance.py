@@ -1,0 +1,337 @@
+"""Backup, restauração offline e retenção local de arquivos privados."""
+
+import argparse
+import json
+import os
+import re
+import sqlite3
+import stat
+import tempfile
+from contextlib import closing
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from uuid import uuid4
+
+from integracao_bd_dominio.snapshots import database_path, load_snapshot
+from integracao_bd_dominio.sync import _private_directory, _trusted_inbox, exclusive_run
+
+BACKUP_NAME = re.compile(r"panel-\d{8}T\d{6}Z-[0-9a-f-]{36}\.sqlite3")
+SNAPSHOT_NAME = re.compile(r"([0-9a-f-]{36})\.snapshot\.json")
+QUARANTINE_NAME = re.compile(r"[0-9a-f-]{36}\.snapshot\.json\.[0-9a-f]{32}\.invalid")
+
+
+def _positive_env(name, default):
+    try:
+        value = int(os.environ.get(name, str(default)))
+    except ValueError as error:
+        raise ValueError(f"Configuração inválida: {name}") from error
+    if not 1 <= value <= 3650:
+        raise ValueError(f"Configuração fora do intervalo: {name}")
+    return value
+
+
+@dataclass(frozen=True)
+class RetentionPolicy:
+    snapshots_days: int = 30
+    quarantine_days: int = 14
+    backups_days: int = 90
+    keep_backups: int = 2
+
+    @classmethod
+    def from_env(cls):
+        return cls(
+            snapshots_days=_positive_env("IBD_RETENTION_SNAPSHOT_DAYS", 30),
+            quarantine_days=_positive_env("IBD_RETENTION_QUARANTINE_DAYS", 14),
+            backups_days=_positive_env("IBD_RETENTION_BACKUP_DAYS", 90),
+            keep_backups=_positive_env("IBD_RETENTION_KEEP_BACKUPS", 2),
+        )
+
+
+def _backup_directory(value):
+    if Path(value).expanduser().is_symlink():
+        raise ValueError("Diretório de backup não pode ser link simbólico")
+    directory = _private_directory(value)
+    if os.name != "nt":
+        info = directory.stat()
+        if info.st_uid != os.getuid() or info.st_mode & 0o077:
+            raise ValueError("Permissões do diretório de backup inválidas")
+    return directory
+
+
+def _regular_child(path, directory, pattern):
+    if (
+        path.parent != directory
+        or not pattern.fullmatch(path.name)
+        or path.is_symlink()
+    ):
+        raise ValueError("Arquivo fora do diretório autorizado")
+    info = path.stat()
+    if not stat.S_ISREG(info.st_mode):
+        raise ValueError("Arquivo não regular")
+    if os.name != "nt" and (info.st_uid != os.getuid() or info.st_mode & 0o077):
+        raise ValueError("Permissões do arquivo inválidas")
+    return info
+
+
+def _check_sqlite(path):
+    with path.open("rb") as stream:
+        if stream.read(16) != b"SQLite format 3\x00":
+            raise ValueError("Backup SQLite inválido")
+    with closing(sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True)) as connection:
+        if connection.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
+            raise ValueError("Backup SQLite inválido")
+        if (
+            connection.execute(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'snapshot_meta'"
+            ).fetchone()
+            is None
+        ):
+            raise ValueError("Backup sem snapshot válido")
+        if (
+            connection.execute(
+                "SELECT snapshot_id FROM snapshot_meta LIMIT 1"
+            ).fetchone()
+            is None
+        ):
+            raise ValueError("Backup sem snapshot válido")
+
+
+def _backup_identity(info):
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns
+
+
+def _backup_prune_candidates(directory, policy):
+    """Verify every named backup before permitting any backup deletion."""
+    verified = []
+    for path in directory.iterdir():
+        if not BACKUP_NAME.fullmatch(path.name):
+            continue
+        before = _regular_child(path, directory, BACKUP_NAME)
+        try:
+            _check_sqlite(path)
+        except ValueError:
+            intact = False
+        except sqlite3.DatabaseError as error:
+            if type(error) is not sqlite3.DatabaseError:
+                raise  # Operational/IO failures are inconclusive: retain everything.
+            intact = False
+        else:
+            intact = True
+        after = _regular_child(path, directory, BACKUP_NAME)
+        if _backup_identity(before) != _backup_identity(after):
+            raise ValueError("Backup alterado durante verificação")
+        verified.append((path, after, intact))
+
+    intact = sorted(
+        (entry for entry in verified if entry[2]),
+        key=lambda entry: entry[1].st_mtime_ns,
+        reverse=True,
+    )
+    if not intact:
+        return []
+    protected = {path for path, _, _ in intact[: max(2, policy.keep_backups)]}
+    cutoff = datetime.now(UTC) - timedelta(days=policy.backups_days)
+    return [
+        (path, info)
+        for path, info, _ in verified
+        if path not in protected and datetime.fromtimestamp(info.st_mtime, UTC) < cutoff
+    ]
+
+
+def _copy_sqlite(source, directory):
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            dir=directory, prefix=".backup-", suffix=".tmp", delete=False
+        ) as stream:
+            temporary = Path(stream.name)
+        if os.name != "nt":
+            temporary.chmod(0o600)
+        with (
+            closing(
+                sqlite3.connect(f"{source.as_uri()}?mode=ro", uri=True)
+            ) as original,
+            closing(sqlite3.connect(temporary)) as copy,
+        ):
+            original.backup(copy)
+        _check_sqlite(temporary)
+        return temporary
+    except Exception:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
+        raise
+
+
+def _backup_unlocked(database, directory):
+    db = database_path(database)
+    if not db.is_file():
+        raise ValueError("SQLite inexistente")
+    temporary = _copy_sqlite(db, directory)
+    try:
+        filename = f"panel-{datetime.now(UTC):%Y%m%dT%H%M%SZ}-{uuid4()}.sqlite3"
+        target = directory / filename
+        os.link(temporary, target)  # Publicação atômica e sem sobrescrever destino.
+        return target
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def backup_sqlite(database, backup_directory):
+    directory = _backup_directory(backup_directory)
+    with exclusive_run(directory, "backup"):
+        return _backup_unlocked(database, directory)
+
+
+def restore_sqlite(
+    backup_file, database, backup_directory, inbox_directory, *, offline_confirmed=False
+):
+    """Restaura somente com serviços parados e confirmação explícita do operador."""
+    if not offline_confirmed:
+        raise ValueError("Restauração exige confirmação de serviços parados")
+    directory = _backup_directory(backup_directory)
+    inbox = _trusted_inbox(inbox_directory)
+    backup = Path(backup_file).expanduser()
+    if not backup.is_absolute() or backup.parent.resolve() != directory:
+        raise ValueError("Backup fora do diretório autorizado")
+    _regular_child(backup, directory, BACKUP_NAME)
+    db = database_path(database)
+    if not db.parent.is_dir():
+        raise ValueError("Diretório do SQLite inexistente")
+    with exclusive_run(inbox, "receiver"), exclusive_run(directory, "backup"):
+        _check_sqlite(backup)
+        temporary = _copy_sqlite(backup, db.parent)
+        try:
+            if db.exists():
+                _backup_unlocked(db, directory)  # Cópia anterior obrigatória.
+            os.replace(temporary, db)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+
+def _eligible_files(directory, pattern, cutoff):
+    for path in directory.iterdir():
+        if not pattern.fullmatch(path.name):
+            continue
+        info = _regular_child(path, directory, pattern)
+        if datetime.fromtimestamp(info.st_mtime, UTC) < cutoff:
+            yield path
+
+
+def _prune_snapshots(directory, days, protected_id):
+    all_snapshots = [
+        path for path in directory.iterdir() if SNAPSHOT_NAME.fullmatch(path.name)
+    ]
+    if not all_snapshots:
+        return 0
+    for path in all_snapshots:
+        _regular_child(path, directory, SNAPSHOT_NAME)
+    newest = max(all_snapshots, key=lambda path: path.stat().st_mtime_ns)
+    cutoff = datetime.now(UTC) - timedelta(days=days)
+    removed = 0
+    for path in _eligible_files(directory, SNAPSHOT_NAME, cutoff):
+        if path == newest or SNAPSHOT_NAME.fullmatch(path.name)[1] == protected_id:
+            continue
+        path.unlink()
+        removed += 1
+    return removed
+
+
+def prune_files(
+    inbox_directory, database, backup_directory, *, sender_directory=None, policy=None
+):
+    """Remove somente arquivos antigos e nomeados pelo projeto, sob seus locks."""
+    policy = policy or RetentionPolicy.from_env()
+    inbox = _trusted_inbox(inbox_directory)
+    backups = _backup_directory(backup_directory)
+    db = database_path(database)
+    counts = {"snapshots": 0, "quarantine": 0, "backups": 0, "sender": 0}
+    with exclusive_run(inbox, "receiver"), exclusive_run(backups, "backup"):
+        expired_backups = _backup_prune_candidates(backups, policy)
+        current = load_snapshot(db)
+        protected = current["snapshot_id"] if current else None
+        counts["snapshots"] = _prune_snapshots(inbox, policy.snapshots_days, protected)
+        quarantine = inbox / ".quarantine"
+        if quarantine.exists():
+            if quarantine.is_symlink() or not quarantine.is_dir():
+                raise ValueError("Quarentena inválida")
+            if os.name != "nt" and (
+                quarantine.stat().st_uid != os.getuid()
+                or quarantine.stat().st_mode & 0o077
+            ):
+                raise ValueError("Permissões da quarentena inválidas")
+            cutoff = datetime.now(UTC) - timedelta(days=policy.quarantine_days)
+            for path in _eligible_files(quarantine, QUARANTINE_NAME, cutoff):
+                path.unlink()
+                counts["quarantine"] += 1
+        for path, checked_info in expired_backups:
+            current_info = _regular_child(path, backups, BACKUP_NAME)
+            if _backup_identity(current_info) != _backup_identity(checked_info):
+                raise ValueError("Backup alterado antes da exclusão")
+            path.unlink()
+            counts["backups"] += 1
+    if sender_directory is not None:
+        sender = _private_directory(sender_directory)
+        with exclusive_run(sender, "sender"):
+            status = sender / "sender.status.json"
+            protected = None
+            if status.exists():
+                if status.is_symlink() or status.stat().st_size > 4096:
+                    raise ValueError("Status do remetente inválido")
+                protected = json.loads(status.read_bytes()).get("snapshot_id")
+            counts["sender"] = _prune_snapshots(
+                sender, policy.snapshots_days, protected
+            )
+    return counts
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Manutenção local do IBD-5")
+    command = parser.add_subparsers(dest="command", required=True)
+    backup = command.add_parser("backup")
+    backup.add_argument("--database", required=True)
+    backup.add_argument("--backup-dir", required=True)
+    prune = command.add_parser("prune")
+    prune.add_argument("--inbox", required=True)
+    prune.add_argument("--database", required=True)
+    prune.add_argument("--backup-dir", required=True)
+    prune.add_argument("--sender-dir")
+    restore = command.add_parser("restore")
+    restore.add_argument("--backup-file", required=True)
+    restore.add_argument("--database", required=True)
+    restore.add_argument("--backup-dir", required=True)
+    restore.add_argument("--inbox", required=True)
+    restore.add_argument("--offline-confirmed", action="store_true")
+    args = parser.parse_args()
+    try:
+        if args.command == "backup":
+            backup_sqlite(args.database, args.backup_dir)
+            print("Backup validado e publicado.")
+        elif args.command == "prune":
+            counts = prune_files(
+                args.inbox,
+                args.database,
+                args.backup_dir,
+                sender_directory=args.sender_dir,
+            )
+            print(
+                "Retenção concluída: "
+                + ", ".join(f"{key}={value}" for key, value in counts.items())
+            )
+        else:
+            restore_sqlite(
+                args.backup_file,
+                args.database,
+                args.backup_dir,
+                args.inbox,
+                offline_confirmed=args.offline_confirmed,
+            )
+            print("Restauração concluída; valide o painel antes de reiniciar serviços.")
+    except Exception:  # noqa: BLE001 - mensagens SQLite podem conter dados privados
+        raise SystemExit(
+            "Manutenção falhou; dados anteriores preservados quando possível."
+        ) from None
+
+
+if __name__ == "__main__":
+    main()
