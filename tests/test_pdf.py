@@ -58,7 +58,8 @@ def test_demo_vacations_pdf_matches_html_filter(client):
     assert "Pessoa Fictícia A" in html and "Pessoa Fictícia A" in text
     assert "Pessoa Fictícia B" not in html and "Pessoa Fictícia B" not in text
     assert "DEMONSTRAÇÃO - DADOS FICTÍCIOS" in text
-    assert re.search(r"Dias\s+disponíveis", text) and "Não calculado" in text
+    assert re.search(r"Dias\s+disponíveis", text)
+    assert "Nãocalculado" in re.sub(r"\s+", "", text)
     assert "Código não" in text and "informado" in text
 
 
@@ -93,9 +94,13 @@ def test_pdf_escapes_html_and_preserves_special_characters(client):
     custom = TestClient(app, base_url="http://127.0.0.1", client=("127.0.0.1", 50000))
     login(custom)
     text = pdf_text(custom.get("/vacations.pdf"))
-    assert "José &" in text and re.search(r"alert\(1\s*\)", text)
+    compact_text = re.sub(r"\s+", "", text)
+    assert "José&" in compact_text
+    assert "<script>alert(1)</script>" in compact_text
     assert "Programadas" in text
-    assert "<script>alert(1)</script>" not in custom.get("/vacations").text
+    html = custom.get("/vacations").text
+    assert "<script>alert(1)</script>" not in html
+    assert "&lt;script&gt;alert(1)&lt;/script&gt;" in html
 
 
 def test_persistent_stale_pdf_and_original_status(tmp_path, monkeypatch, client):

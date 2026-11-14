@@ -190,7 +190,7 @@ def test_vacation_days_are_original_without_partial_inference(tmp_path, monkeypa
     )
     assert "Dias gozados" in html
     assert "Informação ausente" in html and "Informaçãoausente" in compact_pdf
-    assert "Não calculado" in text
+    assert "Nãocalculado" in compact_pdf
 
 
 def test_explicit_programming_still_has_its_own_group(monkeypatch):

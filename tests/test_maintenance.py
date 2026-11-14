@@ -26,9 +26,18 @@ def sample(*, generated_at=None):
 def folders(tmp_path):
     inbox = tmp_path / "inbox"
     backups = tmp_path / "backups"
-    inbox.mkdir()
-    backups.mkdir()
+    inbox.mkdir(mode=0o700)
+    backups.mkdir(mode=0o700)
+    if os.name != "nt":
+        inbox.chmod(0o700)
+        backups.chmod(0o700)
     return inbox, backups, tmp_path / "panel.sqlite3"
+
+
+def private_text(path, text="synthetic"):
+    path.write_text(text)
+    if os.name != "nt":
+        path.chmod(0o600)
 
 
 def age(path, days):
@@ -123,12 +132,12 @@ def test_retention_keeps_current_latest_and_unrecognized_files(tmp_path):
     old_delete = inbox / f"{uuid4()}.snapshot.json"
     latest = inbox / f"{uuid4()}.snapshot.json"
     for path in (old_protected, old_delete, latest):
-        path.write_text("synthetic")
+        private_text(path)
     cutoff = (datetime.now(UTC) - timedelta(days=50)).timestamp()
     for path in (old_protected, old_delete):
         os.utime(path, (cutoff, cutoff))
     unrelated = inbox / "other.txt"
-    unrelated.write_text("leave")
+    private_text(unrelated, "leave")
     counts = maintenance.prune_files(
         inbox, db, backups, policy=maintenance.RetentionPolicy(30, 14, 90, 2)
     )
@@ -151,9 +160,11 @@ def test_retention_quarantine_and_backups_keep_minimum(tmp_path):
     inbox, backups, db = folders(tmp_path)
     import_snapshot(db, sample())
     quarantine = inbox / ".quarantine"
-    quarantine.mkdir()
+    quarantine.mkdir(mode=0o700)
+    if os.name != "nt":
+        quarantine.chmod(0o700)
     invalid = quarantine / f"{uuid4()}.snapshot.json.{uuid4().hex}.invalid"
-    invalid.write_text("synthetic")
+    private_text(invalid)
     old = (datetime.now(UTC) - timedelta(days=120)).timestamp()
     os.utime(invalid, (old, old))
     saved = [maintenance.backup_sqlite(db, backups) for _ in range(3)]
@@ -206,7 +217,7 @@ def test_verification_failure_prevents_all_retention_deletions(tmp_path, monkeyp
         tmp_path, old_valid=1, recent_valid=2
     )
     expired_snapshot = inbox / f"{uuid4()}.snapshot.json"
-    expired_snapshot.write_text("synthetic")
+    private_text(expired_snapshot)
     age(expired_snapshot, 50)
     original = maintenance._check_sqlite
 
@@ -294,3 +305,13 @@ def test_backup_directory_rejects_weak_permissions(tmp_path):
     backups.chmod(0o755)
     with pytest.raises(ValueError, match="Permissões"):
         maintenance.backup_sqlite(tmp_path / "db.sqlite3", backups)
+
+
+@pytest.mark.skipif(
+    os.name == "nt", reason="Permissões POSIX não estão disponíveis no Windows"
+)
+def test_inbox_rejects_weak_permissions(tmp_path):
+    inbox, backups, db = folders(tmp_path)
+    inbox.chmod(0o755)
+    with pytest.raises(ValueError, match="Proprietário ou permissões"):
+        maintenance.prune_files(inbox, db, backups)
