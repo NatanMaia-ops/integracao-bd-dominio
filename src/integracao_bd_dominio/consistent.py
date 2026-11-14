@@ -11,18 +11,36 @@ def extract_consistently(
     *,
     extract: Callable[[Any], dict] = extract_snapshot,
 ) -> dict:
-    """Configura a sessão antes do primeiro SELECT e encerra-a com rollback.
+    """Configura SNAPSHOT via ODBC e encerra a leitura com rollback.
 
     Requer uma conexão nova e confirmação externa de suporte a snapshot.
     O rollback encerra a visão de leitura; nenhum dado é modificado.
     """
-    try:
-        connection.autocommit = False
+    import pyodbc
+
+    def verify_isolation():
         cursor = connection.cursor()
         try:
-            cursor.execute("SET TEMPORARY OPTION isolation_level = 'snapshot'")
+            cursor.execute("SELECT CONNECTION_PROPERTY('isolation_level')")
+            value = cursor.fetchone()[0]
         finally:
             cursor.close()
-        return extract(connection)
+        if not isinstance(value, str) or value.strip().lower() != "snapshot":
+            raise RuntimeError("Isolamento SNAPSHOT não confirmado")
+
+    try:
+        try:
+            connection.autocommit = False
+            connection.set_attr(pyodbc.SQL_ATTR_TXN_ISOLATION, 32)
+            verify_isolation()  # Após configurar o atributo ODBC.
+            verify_isolation()  # Imediatamente antes da primeira consulta de dados.
+            result = extract(connection)
+            verify_isolation()  # Após todas as consultas, na mesma conexão.
+            return result
+        except Exception:  # noqa: BLE001 - erro ODBC pode conter credenciais
+            raise RuntimeError("Extração SNAPSHOT não confirmada") from None
     finally:
-        connection.rollback()
+        try:
+            connection.rollback()
+        except Exception:  # noqa: BLE001 - erro ODBC pode conter credenciais
+            raise RuntimeError("Falha ao encerrar transação SNAPSHOT") from None

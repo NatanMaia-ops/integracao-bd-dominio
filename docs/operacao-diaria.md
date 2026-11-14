@@ -1,14 +1,18 @@
 # IBD-5: preparação da operação diária
 
-Este procedimento ainda depende de validação no SQL Anywhere de laboratório e na VPS. Os exemplos não criam tarefas nem alteram permissões. Nunca coloque senha, chave SSH ou snapshot no repositório, na linha de comando ou no log.
+Este procedimento ainda depende de homologação da extração completa sob SNAPSHOT e da operação na VPS. As consultas já foram homologadas na cópia local; o diagnóstico relatado encontrou `SnapshotIsolationState = OFF`, portanto o envio operacional permanece bloqueado. Os exemplos não criam tarefas nem alteram permissões. Nunca coloque senha, chave SSH ou snapshot no repositório, na linha de comando ou no log.
 
 ## Preparação do ambiente
 
 Instale Python 3.12 e `uv`. Use `uv sync --locked` na raiz do projeto; na VPS,
 `uv sync --locked --no-dev` é suficiente para executar o serviço. Em uma
 verificação sem instalação, use `uv sync --locked --dry-run --offline`. Confirme
-que o driver ODBC do SQL Anywhere está instalado somente no Windows que fará a
-extração. O pacote não possui entrypoint genérico: execute os módulos indicados
+que o driver ODBC do SQL Anywhere está instalado no Windows que fará a
+extração. Para executar a suíte offline Linux atual, pyodbc também precisa do
+runtime nativo unixODBC (`libodbc.so.2` e `libltdl.so.7`, disponibilizados pelos
+pacotes Ubuntu `libodbc2` e `libltdl7`); `uv sync` não fornece essas bibliotecas.
+Isso não exige o driver SAP nem conexão com banco nos testes offline.
+O pacote não possui entrypoint genérico: execute os módulos indicados
 abaixo com o Python da `.venv`.
 
 O painel demo usa `IBD_WEB_ENV=development`, `IBD_WEB_DATA_MODE=demo`,
@@ -22,7 +26,7 @@ mantém os filtros visíveis. Não faça fallback para demo em caso de falha do 
 
 ## Fluxo e comandos
 
-1. No Windows, `python -B -m integracao_bd_dominio.sender` lê a configuração, abre uma conexão ODBC, ativa isolamento `snapshot`, extrai e valida o JSON v1, fecha a conexão, publica o arquivo local e o envia por SFTP. O retorno sem erro significa envio concluído ou carga do mesmo dia já enviada.
+1. No Windows, `python -B -m integracao_bd_dominio.sender` lê a configuração, abre uma conexão ODBC, solicita e comprova isolamento `snapshot` nessa conexão, extrai e valida o JSON v1, fecha a conexão, publica o arquivo local e o envia por SFTP. O sender não habilita SNAPSHOT no banco; indisponibilidade ou isolamento não comprovado interrompem o fluxo sem fallback. O retorno sem erro significa envio concluído ou carga do mesmo dia já enviada.
 2. Na VPS, `python -B -m integracao_bd_dominio.sync --inbox /srv/ibd/inbox --database /var/lib/ibd/panel.sqlite3` importa arquivos publicados. A importação é transacional; arquivos inválidos seguem para quarentena. O painel lê a última importação válida.
 3. `python -B -m integracao_bd_dominio.maintenance backup --database /var/lib/ibd/panel.sqlite3 --backup-dir /var/backups/ibd` cria um backup SQLite consistente e validado.
 4. `python -B -m integracao_bd_dominio.maintenance prune --inbox /srv/ibd/inbox --database /var/lib/ibd/panel.sqlite3 --backup-dir /var/backups/ibd` aplica a retenção. No Windows, use também `--sender-dir` com os caminhos apropriados para reter arquivos locais.
@@ -72,7 +76,13 @@ No Task Scheduler, crie uma tarefa diária com ação `C:\caminho\projeto\.venv\
 
 ## Isolamento das leituras
 
-A CLI usa uma conexão nova com autocommit desativado. Antes do primeiro `SELECT`, executa `SET TEMPORARY OPTION isolation_level = 'snapshot'`; as consultas de empresas, funcionários, férias, ASOs e conferência de contagens ocorrem na mesma visão lógica. O `rollback` final encerra a transação de leitura mesmo em falha, e a conexão é fechada antes do SFTP. O código não executa transação de escrita. Na instalação SQL Anywhere, confirme que `allow_snapshot_isolation` está habilitado, que a opção é aceita pela conta de leitura, e que alterações concorrentes não geram contagens inconsistentes. A falha de configuração interrompe a extração. **AUD-09 continua pendente de teste real controlado**; `IBD_DB_SNAPSHOT_ISOLATION_VERIFIED=yes` só deve ser definido depois desse teste.
+O teste offline usa conexões e transportes simulados. Os ensaios conectados
+`tests/lab_integration.py`, `tests/lab_snapshot.py` e
+`tests/lab_snapshot_diagnostic.py` são opt-in e não são coletados pelo pytest
+comum. Consulte as condições de execução e evidências no README; aprovação
+offline não autoriza marcar os sinalizadores operacionais como verificados.
+
+A CLI usa uma conexão nova com autocommit desativado. Configura SNAPSHOT pelo atributo ODBC `SQL_ATTR_TXN_ISOLATION` (valor 32 do SQL Anywhere) e consulta `CONNECTION_PROPERTY('isolation_level')` após a configuração, antes da leitura e após as consultas. Uma resposta diferente de `snapshot` interrompe a extração. O `rollback` final encerra a transação de leitura mesmo em falha, e a conexão é fechada antes do SFTP. O código não executa transação de escrita nem habilita `allow_snapshot_isolation`. Confirme com o responsável pelo banco que essa opção já está habilitada e valide a consistência sob concorrência em cópia isolada. **AUD-09 continua pendente de teste real controlado**; `IBD_DB_SNAPSHOT_ISOLATION_VERIFIED=yes` só deve ser definido depois desse teste.
 
 ## VPS: agendamento proposto
 
@@ -127,6 +137,11 @@ ReadWritePaths=/srv/ibd/inbox /var/lib/ibd /var/backups/ibd
 `systemd` executa os dois `ExecStart` na ordem em `Type=oneshot` e não executa a retenção se o backup falhar. Programe timer semelhante ao de importação, em horário posterior, sem sobreposição operacional.
 
 ## Retenção, backup e restauração
+
+A restauração funcional já relatada da cópia Domínio não substitui a validação
+estrutural SQL Anywhere, ainda pendente de execução por responsável com o
+privilégio necessário. Os comandos abaixo operam sobre o SQLite do painel;
+não validam nem restauram o banco Domínio.
 
 Padrões configuráveis: snapshots recebidos 30 dias (`IBD_RETENTION_SNAPSHOT_DAYS`), quarentena 14 dias (`IBD_RETENTION_QUARANTINE_DAYS`), backups 90 dias (`IBD_RETENTION_BACKUP_DAYS`), mínimo de 2 backups (`IBD_RETENTION_KEEP_BACKUPS`). Valores de 1 a 3650 são aceitos; mesmo se a configuração pedir 1, a retenção preserva pelo menos **dois backups comprovadamente íntegros**, quando existirem. Cada backup nomeado é verificado com `PRAGMA integrity_check`, conexão SQLite somente leitura e presença de um snapshot válido. Backups corrompidos não contam para o mínimo. Se houver apenas um íntegro, ele é preservado sem limite de idade; se nenhum for íntegro, nenhum backup é excluído. Falha inconclusiva de leitura ou verificação interrompe a retenção antes das exclusões. O comando também preserva o UUID atualmente importado e o arquivo de snapshot mais recente. Só remove arquivos com nomes próprios do projeto dentro dos diretórios autorizados, após adquirir locks. Status atual não é apagado; arquivamento ou rotação do diário do sistema fica a cargo da infraestrutura, sem dados pessoais. Backups devem ser copiados para armazenamento privado separado da VPS, com retenção e restauração testadas pela equipe operacional. **`integrity_check` não substitui um teste real de restauração**; execute restaurações periódicas em ambiente isolado e confirme os relatórios.
 

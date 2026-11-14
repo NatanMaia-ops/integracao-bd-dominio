@@ -50,6 +50,7 @@ def settings(tmp_path):
 
 def test_daily_cli_extracts_once_and_closes_read_session(tmp_path):
     connection = MagicMock()
+    connection.cursor.return_value.fetchone.return_value = ("snapshot",)
     connector = MagicMock(return_value=connection)
     transport = MagicMock()
     data = snapshot()
@@ -61,10 +62,11 @@ def test_daily_cli_extracts_once_and_closes_read_session(tmp_path):
         extract_fn=extractor,
     )
     assert result.name == f"{data['snapshot_id']}.snapshot.json"
-    connection.cursor.return_value.execute.assert_called_once_with(
-        "SET TEMPORARY OPTION isolation_level = 'snapshot'"
+    assert connection.cursor.return_value.execute.call_count == 3
+    connection.cursor.return_value.execute.assert_any_call(
+        "SELECT CONNECTION_PROPERTY('isolation_level')"
     )
-    connection.cursor.return_value.close.assert_called_once()
+    assert connection.cursor.return_value.close.call_count == 3
     connection.rollback.assert_called_once()
     connection.close.assert_called_once()
     transport.send.assert_called_once_with(result, data["snapshot_id"])
@@ -83,6 +85,7 @@ def test_daily_cli_extracts_once_and_closes_read_session(tmp_path):
 
 def test_failed_transfer_resends_same_file_without_new_query(tmp_path):
     connection = MagicMock()
+    connection.cursor.return_value.fetchone.return_value = ("snapshot",)
     connector = MagicMock(return_value=connection)
     transport = MagicMock()
     transport.send.side_effect = RuntimeError("transporte indisponível")
@@ -117,14 +120,12 @@ def test_connection_failure_and_isolation_failure_close_resources(tmp_path):
         json.loads((tmp_path / "sender.status.json").read_text())["status"] == "failed"
     )
     connection = MagicMock()
-    connection.cursor.return_value.execute.side_effect = RuntimeError(
-        "snapshot unavailable"
-    )
+    connection.set_attr.side_effect = RuntimeError("snapshot unavailable")
     with pytest.raises(RuntimeError):
         sender.run_sender(
             settings(tmp_path), connect_fn=lambda _: connection, transport=MagicMock()
         )
-    connection.cursor.return_value.close.assert_called_once()
+    connection.cursor.assert_not_called()
     connection.rollback.assert_called_once()
     connection.close.assert_called_once()
 

@@ -68,14 +68,19 @@ def _employee_status(row, classify_employee):
     return status
 
 
+def list_companies(connection, *, max_rows=None):
+    """Consulta o cadastro completo de empresas, inclusive as sem empregados."""
+    return execute_query_as_dicts(
+        connection,
+        "SELECT codi_emp, nome_emp FROM bethadba.geempre",
+        max_rows=max_rows,
+    )
+
+
 def extract_snapshot(connection, *, classify_employee=None):
     """Consulta as quatro entidades e rejeita resultados incompletos ou inválidos."""
     limits = data_limits()
-    company_rows = execute_query_as_dicts(
-        connection,
-        "SELECT codi_emp, nome_emp FROM bethadba.geempre",
-        max_rows=limits.companies,
-    )
+    company_rows = list_companies(connection, max_rows=limits.companies)
     employee_rows = list_employees(connection, max_rows=limits.employees)
     vacation_rows = list_vacation_periods(connection, max_rows=limits.vacations)
     certificate_rows = list_occupational_certificates(

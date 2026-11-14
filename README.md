@@ -178,7 +178,8 @@ importação nem assinatura criptográfica própria.
 O extrator reutilizável recebe uma conexão de leitura já aberta:
 `snapshot = extract_snapshot(conexao_simulada)` e
 `arquivo = write_snapshot(snapshot, diretorio_absoluto_externo)`, importados de
-`integracao_bd_dominio.extractor`. Os testes usam somente consultas simuladas.
+`integracao_bd_dominio.extractor`. Os testes offline usam consultas simuladas;
+os ensaios conectados opt-in estão descritos na seção de laboratório.
 O extrator compara as quatro consultas com as contagens de suas tabelas de
 origem; qualquer divergência ou falha impede a publicação. A CLI `sender`
 abre conexão real somente com configuração explícita e verificações operacionais
@@ -265,30 +266,106 @@ empresa e situação; ASOs por empresa, tipo, situação e intervalo de vencimen
 Datas de ASO ausentes são exibidas como informação ausente. A apresentação usa
 Bootstrap por CDN, portanto o estilo completo requer acesso ao CDN.
 
+## Evidências e limites da homologação
+
+O estado de trabalho posterior ao commit `624fc0a` foi validado na M3.3-B:
+
+| Ambiente | pytest offline | Ruff check / format |
+| --- | --- | --- |
+| Windows, Python 3.12.14 | 243 aprovados, 5 ignorados | Aprovados |
+| Ubuntu 24.04.5 WSL2, Python 3.12.3 | 248 aprovados, nenhum ignorado | Aprovados |
+
+Os ignorados Windows dependem de permissões POSIX, UID ou suporte a symlinks.
+No Linux foi utilizada uma cópia privada dos 66 arquivos versionáveis atuais,
+conferida por SHA-256, com ambiente virtual novo e `uv sync --locked`.
+A primeira coleta falhou por ausência de `libodbc.so.2`, dependência nativa de
+pyodbc. Após disponibilizar `libodbc2` e `libltdl7` oficiais do Ubuntu em
+diretório temporário privado via `LD_LIBRARY_PATH`, a suíte completa passou;
+nenhum pacote de sistema ou teste foi alterado para contornar a falha.
+`uv` não instala essas bibliotecas nativas. Isso não instala o driver SAP nem
+comprova conectividade SQL Anywhere no Linux.
+
+Para reproduzir em um ambiente Linux que já disponibilize essas bibliotecas:
+
+```text
+uv sync --locked
+uv run --locked pytest -q -p no:cacheprovider
+uv run --locked ruff check .
+uv run --locked ruff format --check .
+```
+
+O `git diff --check` passou no repositório Windows. A execução emite aviso de
+depreciação do TestClient; o uv Linux também avisou sobre a diferença entre sua
+versão e o intervalo do backend de build, sem impedir instalação ou testes.
+O lockfile foi preservado. Nenhum ensaio conectado foi executado na M3.3-B.
+
+Os resultados conectados já relatados para a cópia local são 131 empresas
+cadastradas, 37 representadas nos registros, 275 funcionários, 596 períodos
+de férias e 4 ASOs, sem duplicidades ou referências empresariais inválidas.
+Essas contagens são evidências dessa cópia, não limites nem regras de produção.
+O teste de consultas não executa a extração completa sob SNAPSHOT nem publica
+JSON. A restauração do backup Domínio foi validada funcionalmente por
+inicialização independente, caminho físico e contagens; isso não comprova
+validação estrutural completa de tabelas, índices e chaves.
+
+O diagnóstico relatado encontrou `SnapshotIsolationState = OFF`. O sender
+solicita SNAPSHOT apenas na conexão ODBC; não habilita o recurso no banco,
+não altera opções persistentes e não usa outro isolamento como fallback.
+A extração operacional permanece bloqueada até comprovar o isolamento efetivo.
+A conta operacional somente de leitura e o responsável autorizado pela validação
+estrutural ainda precisam ser definidos; a ausência de `VALIDATE ANY OBJECT`
+na conta consultada não equivale a ausência de permissão de SELECT.
+
+Permanecem pendentes a extração real completa consistente, o mapeamento da
+situação funcional, a aprovação do acesso a todas as empresas e a homologação
+de permissões, SFTP, agendamentos, monitoramento e recuperação na VPS.
+Os testes offline comprovam o fluxo sintético JSON v1 → SQLite → painel e a
+preservação do conjunto anterior em falhas, sem comprovar esses controles reais.
+
 ## Validação controlada no laboratório
 
 O teste separado `tests/lab_integration.py` não é descoberto pelo pytest comum.
-Ele consulta apenas a instância local `IBD_ATUAL`, banco `contabil_atual`,
-através de `Host=127.0.0.1` ou `Host=localhost`. Use uma conta específica com
-permissão exclusiva de SELECT nas tabelas necessárias. Antes de ativá-lo,
-confirme as permissões da conta com o responsável pelo banco e registre essa
-verificação fora do repositório. O sinalizador abaixo é uma confirmação do
-operador; ele não verifica privilégios por conta própria.
+Ele consulta apenas a instância local `IBD_M32_LAB`, banco `contabil_atual`,
+por SharedMemory (sem `IBD_DB_HOST`). Confirme com o responsável pelo banco
+o escopo da conta antes de ativá-lo e registre a autorização fora do repositório.
+A conta EXTERNO do laboratório está autorizada, mas possui privilégios acima de
+SELECT; o teste não a considera uma conta de privilégio mínimo. O sinalizador
+abaixo confirma somente a autorização da execução local e não verifica privilégios.
+A guarda confere os campos de configuração; a confirmação do arquivo físico e
+do protocolo efetivo continua sendo responsabilidade do operador antes do ensaio.
 
 Defina no ambiente local, sem salvar valores em arquivos do projeto:
 
-- `IBD_DB_SERVER=IBD_ATUAL`
+- `IBD_DB_SERVER=IBD_M32_LAB`
 - `IBD_DB_NAME=contabil_atual`
 - `IBD_DB_DRIVER` com o nome do driver ODBC instalado
-- `IBD_DB_HOST=127.0.0.1`
-- `IBD_DB_USER` e `IBD_DB_PASSWORD` da conta de leitura
-- `IBD_LAB_READ_ONLY_VERIFIED=yes`, somente após a confirmação das permissões
+- `IBD_DB_HOST` ausente; remova a variável da sessão
+- `IBD_DB_USER` e `IBD_DB_PASSWORD` da conta autorizada para o laboratório
+- `IBD_LAB_AUTHORIZED=yes`, somente após aprovação da execução local
 - `IBD_LAB_RUN=yes` para ativar o teste
 
 Execute `python -B -m pytest -p no:cacheprovider -s tests/lab_integration.py`
 com o interpretador do ambiente virtual. O resultado mostra apenas contagens,
 quantidade de identificadores duplicados e o estado de cada validação. O teste
 compara a quantidade de linhas retornadas com `COUNT(*)` das tabelas de origem,
-detectando perdas causadas pelos JOINs. As referências 275, 596 e 4 são
+detectando perdas causadas pelos JOINs. As referências 131, 275, 596 e 4 são
 exibidas quando diferirem; diferenças em relação às referências não substituem
 a comparação com as contagens atuais da cópia.
+
+O ensaio isolado de SNAPSHOT está em `tests/lab_snapshot.py` e também não é
+descoberto pelo pytest comum. Com o mesmo destino local e autorização acima,
+defina `IBD_LAB_SNAPSHOT_RUN=yes` e execute
+`python -B -m pytest -p no:cacheprovider -s tests/lab_snapshot.py`. Ele abre
+uma conexão nova, configura o atributo ODBC, confere a propriedade de isolamento,
+executa somente `SELECT 1`, confere novamente a propriedade, faz rollback e
+fecha a conexão. Imprime apenas `validacao_snapshot: OK` em caso de sucesso.
+Não altera `allow_snapshot_isolation` nem consulta registros pessoais.
+
+Se esse ensaio falhar, `tests/lab_snapshot_diagnostic.py` separa as etapas sem
+imprimir erros ODBC. Com o mesmo destino local e autorização, defina
+`IBD_LAB_SNAPSHOT_DIAGNOSTIC_RUN=yes` e execute
+`python -B -m pytest -p no:cacheprovider -s tests/lab_snapshot_diagnostic.py`.
+Ele consulta `DB_PROPERTY('SnapshotIsolationState')` numa conexão de leitura
+separada e depois testa o atributo ODBC em uma conexão nova. A saída contém
+apenas o estado categorizado e os códigos A a G da etapa que falhou. O comando
+não altera a opção do banco.

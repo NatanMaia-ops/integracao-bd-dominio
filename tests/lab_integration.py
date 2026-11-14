@@ -8,6 +8,8 @@ from integracao_bd_dominio.aso import list_occupational_certificates
 from integracao_bd_dominio.config import DatabaseConfig
 from integracao_bd_dominio.database import open_connection
 from integracao_bd_dominio.employees import list_employees
+from integracao_bd_dominio.extractor import list_companies
+from integracao_bd_dominio.limits import data_limits
 from integracao_bd_dominio.vacations import list_vacation_periods
 
 
@@ -26,30 +28,50 @@ def _unique_count(rows, fields):
     return len(keys) - len(set(keys))
 
 
-def test_local_read_only_lab_queries():
+def _company_validation(company_rows, raw_count, results):
+    company_ids = [row["codi_emp"] for row in company_rows]
+    registered = set(company_ids)
+    represented = {row["codi_emp"] for rows, _ in results.values() for row in rows}
+    duplicates = len(company_ids) - len(registered)
+    unknown_references = len(represented - registered)
+    valid = (
+        len(company_rows) == raw_count and duplicates == 0 and unknown_references == 0
+    )
+    return valid, len(registered), len(represented), duplicates, unknown_references
+
+
+def local_lab_destination_allowed(config, *, authorized):
+    """Aceita apenas o laboratório local identificado e autorizado."""
+    return (
+        authorized
+        and config.server == "IBD_M32_LAB"
+        and config.database == "contabil_atual"
+        and config.driver == "SQL Anywhere 17"
+        and config.host is None  # Sem Host, SQL Anywhere usa SharedMemory local.
+        and config.user is not None
+        and config.password is not None
+    )
+
+
+def test_authorized_local_lab_queries():
     if os.environ.get("IBD_LAB_RUN") != "yes":
         pytest.skip("Integração de laboratório requer ativação explícita.")
 
-    # A verificação de privilégios é feita pelo operador antes de ativar o teste.
-    if os.environ.get("IBD_LAB_READ_ONLY_VERIFIED") != "yes":
-        pytest.fail("Conta somente leitura ainda não confirmada.", pytrace=False)
-
     config = DatabaseConfig.from_env()
-    if (
-        config.server != "IBD_ATUAL"
-        or config.database != "contabil_atual"
-        or config.host not in ("127.0.0.1", "localhost")
-        or config.user is None
+    if not local_lab_destination_allowed(
+        config, authorized=os.environ.get("IBD_LAB_AUTHORIZED") == "yes"
     ):
         pytest.fail("Destino local ou autenticação não confirmados.", pytrace=False)
 
     try:
         with open_connection(config) as connection:
             raw = {
+                "empresas": _count(connection, "geempre"),
                 "funcionarios": _count(connection, "foempregados"),
                 "ferias": _count(connection, "FOFERIAS_AQUISITIVOS"),
                 "asos": _count(connection, "FOEMPREGADOS_ATESTADOS_OCUPACIONAIS"),
             }
+            companies = list_companies(connection, max_rows=data_limits().companies)
             employees = list_employees(connection)
             vacations = list_vacation_periods(connection)
             certificates = list_occupational_certificates(connection)
@@ -65,17 +87,29 @@ def test_local_read_only_lab_queries():
     duplicates = {
         name: _unique_count(rows, fields) for name, (rows, fields) in results.items()
     }
-    distinct_companies = len(
-        {row["codi_emp"] for rows, _ in results.values() for row in rows}
-    )
+    (
+        companies_valid,
+        registered_companies,
+        represented_companies,
+        company_duplicates,
+        unknown_company_references,
+    ) = _company_validation(companies, raw["empresas"], results)
     for name, (rows, _) in results.items():
         print(f"{name}: {len(rows)}")
-    print(f"empresas_distintas: {distinct_companies}")
+    print(f"empresas_cadastradas_extraidas: {registered_companies}")
+    print(f"empresas_representadas_nos_registros: {represented_companies}")
+    print(f"identificadores_duplicados_empresas: {company_duplicates}")
+    print(f"referencias_empresariais_inexistentes: {unknown_company_references}")
     for name, count in duplicates.items():
         print(f"identificadores_duplicados_{name}: {count}")
 
-    expected = {"funcionarios": 275, "ferias": 596, "asos": 4}
+    expected = {"empresas": 131, "funcionarios": 275, "ferias": 596, "asos": 4}
     failures = []
+    print(f"validacao_empresas: {'OK' if companies_valid else 'FALHA'}")
+    if not companies_valid:
+        failures.append("empresas")
+    if len(companies) != expected["empresas"]:
+        print(f"referencia_empresas: {expected['empresas']}")
     for name, (rows, _) in results.items():
         valid = len(rows) == raw[name] and duplicates[name] == 0
         print(f"validacao_{name}: {'OK' if valid else 'FALHA'}")
