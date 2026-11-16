@@ -1,10 +1,12 @@
 """Supervisores de laboratório exercitados sem conexão real."""
 
+import ctypes
 import importlib
 import importlib.util
 import io
 import json
 import subprocess
+import sys
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -141,17 +143,117 @@ def test_timeout_real_api_requires_supervisor_before_connection():
     assert result["stages"] == [("A", "FALHA")]
 
 
-def test_catalog_supervisor_accepts_only_complete_matching_result():
-    run = MagicMock(
-        return_value=subprocess.CompletedProcess([], 0, worker_payload(), "")
+def mocked_child(payload=None, *, returncode=0):
+    process = MagicMock()
+    process.pid = 4242
+    process.poll.return_value = None
+    process.returncode = returncode
+    process.communicate.return_value = (
+        worker_payload() if payload is None else payload,
+        "",
     )
-    result = catalog.run_isolated(environment=environment(), run_fn=run)
+    return process
+
+
+def parent_observer(_pid):
+    return catalog.os.getpid()
+
+
+def test_windows_pid_observer_reads_kernel_snapshot_without_command_line(monkeypatch):
+    kernel = MagicMock()
+    kernel.CreateToolhelp32Snapshot.return_value = 123
+
+    def first(_handle, pointer):
+        entry = ctypes.cast(pointer, ctypes.POINTER(supervisor._ProcessEntry)).contents
+        entry.th32ProcessID = 4242
+        entry.th32ParentProcessID = 77
+        return True
+
+    kernel.Process32FirstW.side_effect = first
+    kernel.CloseHandle.return_value = True
+    monkeypatch.setattr(supervisor.sys, "platform", "win32")
+    monkeypatch.setattr(
+        supervisor.ctypes, "WinDLL", lambda *a, **kw: kernel, raising=False
+    )
+    assert supervisor.observed_parent_pid(4242) == 77
+    kernel.CloseHandle.assert_called_once_with(123)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Layout WinAPI somente no Windows")
+def test_windows_process_entry_layout_matches_native_abi():
+    is_64_bit = ctypes.sizeof(ctypes.c_void_p) == 8
+    assert ctypes.sizeof(supervisor._ProcessEntry) == (568 if is_64_bit else 556)
+    assert supervisor._ProcessEntry.szExeFile.offset == (44 if is_64_bit else 36)
+
+
+def test_windows_pid_observer_failure_closes_snapshot(monkeypatch):
+    kernel = MagicMock()
+    kernel.CreateToolhelp32Snapshot.return_value = 123
+    kernel.Process32FirstW.return_value = False
+    kernel.CloseHandle.return_value = True
+    monkeypatch.setattr(supervisor.sys, "platform", "win32")
+    monkeypatch.setattr(
+        supervisor.ctypes, "WinDLL", lambda *a, **kw: kernel, raising=False
+    )
+    with pytest.raises(RuntimeError, match="Processo filho"):
+        supervisor.observed_parent_pid(4242)
+    kernel.CloseHandle.assert_called_once_with(123)
+
+
+def test_windows_pid_observer_rejects_failed_close(monkeypatch):
+    kernel = MagicMock()
+    kernel.CreateToolhelp32Snapshot.return_value = 123
+
+    def first(_handle, pointer):
+        entry = ctypes.cast(pointer, ctypes.POINTER(supervisor._ProcessEntry)).contents
+        entry.th32ProcessID = 4242
+        entry.th32ParentProcessID = 77
+        return True
+
+    kernel.Process32FirstW.side_effect = first
+    kernel.CloseHandle.return_value = False
+    monkeypatch.setattr(supervisor.sys, "platform", "win32")
+    monkeypatch.setattr(
+        supervisor.ctypes, "WinDLL", lambda *a, **kw: kernel, raising=False
+    )
+    with pytest.raises(RuntimeError, match="fechar observação"):
+        supervisor.observed_parent_pid(4242)
+
+
+def test_non_windows_observer_fails_before_loading_kernel(monkeypatch):
+    loader = MagicMock()
+    monkeypatch.setattr(supervisor.sys, "platform", "linux")
+    monkeypatch.setattr(supervisor.ctypes, "WinDLL", loader, raising=False)
+    with pytest.raises(RuntimeError, match="indisponível"):
+        supervisor.observed_parent_pid(4242)
+    loader.assert_not_called()
+
+
+def test_catalog_supervisor_accepts_only_complete_matching_result():
+    process = mocked_child()
+    launch = MagicMock(return_value=process)
+    result = catalog.run_isolated(
+        environment=environment(), popen_fn=launch, observe_fn=parent_observer
+    )
     assert result["stages"][-1] == ("P", "OK")
+    assert result["process"] == {
+        "parent_pid": catalog.os.getpid(),
+        "child_pid": 4242,
+        "observed_parent_pid": catalog.os.getpid(),
+        "exit_code": 0,
+        "termination": "normal",
+        "elapsed_s": pytest.approx(result["process"]["elapsed_s"]),
+    }
     assert catalog._approved({**result, "stages": result["stages"][:-1]})
-    args, kwargs = run.call_args
+    args, kwargs = launch.call_args
     assert args[0][-1] == "--worker"
-    assert kwargs["input"] == kwargs["env"][supervisor.CHALLENGE_KEY] + "\n"
-    assert kwargs["timeout"] == 45 and kwargs["capture_output"]
+    assert kwargs["stdin"] == subprocess.PIPE
+    assert kwargs["stdout"] == subprocess.PIPE
+    assert kwargs["stderr"] == subprocess.PIPE
+    assert process.communicate.call_args.kwargs["input"] == (
+        kwargs["env"][supervisor.CHALLENGE_KEY] + "\n"
+    )
+    assert process.communicate.call_args.kwargs["timeout"] <= 45
     assert "synthetic-secret" not in repr(args)
 
 
@@ -167,11 +269,11 @@ def test_catalog_supervisor_accepts_only_complete_matching_result():
 def test_catalog_preconditions_reject_before_spawning(change):
     env = environment()
     change(env)
-    run = MagicMock()
-    assert catalog.run_isolated(environment=env, run_fn=run)["stages"] == [
+    launch = MagicMock()
+    assert catalog.run_isolated(environment=env, popen_fn=launch)["stages"] == [
         ("A", "FALHA")
     ]
-    run.assert_not_called()
+    launch.assert_not_called()
 
 
 @pytest.mark.parametrize(
@@ -185,24 +287,86 @@ def test_catalog_preconditions_reject_before_spawning(change):
     ],
 )
 def test_catalog_rejects_exit_disagreement_and_incomplete_protocol(returncode, payload):
-    run = MagicMock(
-        return_value=subprocess.CompletedProcess(
-            [], returncode, payload, "private-error"
-        )
+    process = mocked_child(payload, returncode=returncode)
+    result = catalog.run_isolated(
+        environment=environment(),
+        popen_fn=lambda *a, **kw: process,
+        observe_fn=parent_observer,
     )
-    result = catalog.run_isolated(environment=environment(), run_fn=run)
     assert result["stages"] == [("P", "FALHA")]
-    assert "private-error" not in repr(result)
+    assert result["process"]["termination"] == "normal"
+    assert "secret" not in repr(result)
 
 
 def test_catalog_connection_failure_is_controlled():
-    run = MagicMock(
-        return_value=subprocess.CompletedProcess(
-            [], 1, worker_payload(failure=True), ""
-        )
+    process = mocked_child(worker_payload(failure=True), returncode=1)
+    result = catalog.run_isolated(
+        environment=environment(),
+        popen_fn=lambda *a, **kw: process,
+        observe_fn=parent_observer,
     )
-    result = catalog.run_isolated(environment=environment(), run_fn=run)
     assert result["stages"] == [("A", "OK"), ("B1", "OK"), ("B2", "FALHA"), ("P", "OK")]
+    assert result["process"]["exit_code"] == 1
+
+
+def test_catalog_parent_relation_failure_never_releases_child():
+    process = mocked_child()
+    process.poll.return_value = 9
+    result = catalog.run_isolated(
+        environment=environment(),
+        popen_fn=lambda *a, **kw: process,
+        observe_fn=lambda _pid: 7,
+    )
+    assert result["stages"] == [("P", "FALHA")]
+    assert result["process"]["observed_parent_pid"] == 7
+    assert result["process"]["termination"] == "forced"
+    assert process.communicate.call_args.kwargs.get("input") is None
+    process.kill.assert_called_once()
+
+
+def test_catalog_observation_failure_never_releases_child():
+    process = mocked_child()
+    process.poll.return_value = 9
+
+    def unavailable(_pid):
+        raise OSError("private path")
+
+    result = catalog.run_isolated(
+        environment=environment(),
+        popen_fn=lambda *a, **kw: process,
+        observe_fn=unavailable,
+    )
+    assert result["stages"] == [("P", "FALHA")]
+    assert result["process"]["observed_parent_pid"] is None
+    assert "private path" not in repr(result)
+    process.kill.assert_called_once()
+
+
+def test_catalog_exited_child_rejects_even_if_pid_reused_with_matching_parent():
+    process = mocked_child()
+    process.poll.return_value = 1
+    result = catalog.run_isolated(
+        environment=environment(),
+        popen_fn=lambda *a, **kw: process,
+        observe_fn=parent_observer,
+    )
+    assert result["stages"] == [("P", "FALHA")]
+    assert process.communicate.call_args.kwargs.get("input") is None
+    process.kill.assert_not_called()
+
+
+def test_catalog_non_windows_monitoring_fails_closed(monkeypatch):
+    process = mocked_child()
+    process.poll.return_value = 9
+    monkeypatch.setattr(supervisor.sys, "platform", "linux")
+    result = catalog.run_isolated(
+        environment=environment(),
+        popen_fn=lambda *a, **kw: process,
+    )
+    assert result["stages"] == [("P", "FALHA")]
+    assert result["process"]["observed_parent_pid"] is None
+    assert process.communicate.call_args.kwargs.get("input") is None
+    process.kill.assert_called_once()
 
 
 def test_catalog_worker_accepts_challenge_and_resets_backend_guard(monkeypatch, capsys):
@@ -231,26 +395,52 @@ def test_catalog_worker_accepts_challenge_and_resets_backend_guard(monkeypatch, 
 
 
 def test_catalog_watchdog_forced_termination_rejects_without_cleanup_claim():
-    run = MagicMock(
-        side_effect=subprocess.TimeoutExpired("worker", 45, output=worker_payload())
+    process = mocked_child()
+    process.communicate.side_effect = [
+        subprocess.TimeoutExpired("worker", 45, output=worker_payload()),
+        ("", ""),
+    ]
+    process.poll.side_effect = [None, 9, 9]
+    result = catalog.run_isolated(
+        environment=environment(),
+        popen_fn=lambda *a, **kw: process,
+        observe_fn=parent_observer,
     )
-    result = catalog.run_isolated(environment=environment(), run_fn=run)
-    assert result == {"stages": [("X", "FALHA")], "total": None, "rows": []}
+    assert result["stages"] == [("X", "FALHA")]
+    assert result["process"]["termination"] == "forced"
+    process.kill.assert_called_once()
+
+
+def test_catalog_forced_termination_unconfirmed_if_kill_fails():
+    process = mocked_child()
+    process.communicate.side_effect = subprocess.TimeoutExpired("worker", 45)
+    process.kill.side_effect = OSError("private")
+    result = catalog.run_isolated(
+        environment=environment(),
+        popen_fn=lambda *a, **kw: process,
+        observe_fn=parent_observer,
+    )
+    assert result["stages"] == [("X", "FALHA")]
+    assert result["process"]["termination"] == "unconfirmed"
+    assert "private" not in repr(result)
 
 
 def test_catalog_main_reports_supervised_success_and_failure(monkeypatch, capsys):
+    process = mocked_child()
     success = catalog.run_isolated(
         environment=environment(),
-        run_fn=lambda *a, **kw: subprocess.CompletedProcess(
-            [], 0, worker_payload(), ""
-        ),
+        popen_fn=lambda *a, **kw: process,
+        observe_fn=parent_observer,
     )
     monkeypatch.setattr(catalog.sys, "argv", ["lab_catalog.py"])
     monkeypatch.setattr(catalog, "run_isolated", lambda: success)
     with pytest.raises(SystemExit) as result:
         catalog.main()
     assert result.value.code == 0
-    assert "P OK" in capsys.readouterr().out
+    output = capsys.readouterr().out
+    assert "P OK" in output
+    assert "parent_pid=" in output and "child_pid=4242" in output
+    assert "termination=normal" in output
     monkeypatch.setattr(
         catalog,
         "run_isolated",

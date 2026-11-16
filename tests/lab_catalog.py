@@ -5,10 +5,11 @@ import json
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path, PureWindowsPath
 
 from lab_integration import local_lab_destination_allowed
-from lab_supervisor import accept_child, prepare_child
+from lab_supervisor import accept_child, observed_parent_pid, prepare_child
 
 from integracao_bd_dominio.config import DatabaseConfig
 from integracao_bd_dominio.database import build_connection_string
@@ -315,13 +316,23 @@ def _safe_result(payload):
     return {"stages": [tuple(item) for item in stages], "total": None, "rows": []}
 
 
-def run_isolated(*, environment=None, run_fn=None):
-    """Supervisionar todo acesso real, inclusive abertura e encerramento."""
+def _stop_child(process):
+    """Stop a stuck child; this does not prove rollback or disconnection."""
+    try:
+        process.kill()
+        process.communicate(timeout=5)
+        return process.poll() is not None
+    except Exception:  # noqa: BLE001 - the child's state remains unknown
+        return False
+
+
+def run_isolated(*, environment=None, popen_fn=None, observe_fn=None):
+    """Supervise the probe and independently verify the child PID before release."""
     environment = dict(os.environ if environment is None else environment)
-    result = {"stages": [], "total": None, "rows": []}
+    result = {"stages": [], "total": None, "rows": [], "process": None}
     try:
         if environment.get("IBD_LAB_CATALOG_RUN") != "yes":
-            raise ValueError("Autorização ausente")
+            raise ValueError("Authorization missing")
         config = DatabaseConfig(
             server=environment.get("IBD_DB_SERVER", ""),
             database=environment.get("IBD_DB_NAME", ""),
@@ -332,30 +343,77 @@ def run_isolated(*, environment=None, run_fn=None):
         )
         _validate_config(config, environment.get("IBD_LAB_AUTHORIZED") == "yes")
         if environment.get("IBD_LAB_CATALOG_MODE", "probe") != "probe":
-            raise ValueError("Catálogo completo não homologado")
-    except Exception:  # noqa: BLE001 - nunca expor configuração
+            raise ValueError("Full catalog is blocked")
+    except Exception:  # noqa: BLE001 - never expose configuration
         result["stages"] = [("A", "FALHA")]
         return result
+
+    process = None
     try:
         child_environment, challenge_input = prepare_child(environment)
-        completed = (run_fn or subprocess.run)(
+        started = time.monotonic()
+        process = (popen_fn or subprocess.Popen)(
             [sys.executable, "-B", str(Path(__file__).resolve()), "--worker"],
             env=child_environment,
-            input=challenge_input,
-            capture_output=True,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
             text=True,
             encoding="utf-8",
-            timeout=CATALOG_WATCHDOG_SECONDS,
-            check=False,
         )
-        result = _safe_result(completed.stdout)
-        if completed.returncode != (0 if _approved(result) else 1):
-            raise ValueError("Saída divergente")
-        result["stages"].append(("P", "OK"))
-    except subprocess.TimeoutExpired:
-        result = {"stages": [("X", "FALHA")], "total": None, "rows": []}
-    except Exception:  # noqa: BLE001 - não retransmitir stdout/stderr brutos
-        result = {"stages": [("P", "FALHA")], "total": None, "rows": []}
+        evidence = {
+            "parent_pid": os.getpid(),
+            "child_pid": process.pid,
+            "observed_parent_pid": None,
+            "exit_code": None,
+            "termination": "unconfirmed",
+            "elapsed_s": None,
+        }
+        result["process"] = evidence
+        try:
+            evidence["observed_parent_pid"] = (observe_fn or observed_parent_pid)(
+                process.pid
+            )
+            if evidence["observed_parent_pid"] != evidence["parent_pid"]:
+                raise ValueError("Parent-child relation not confirmed")
+            if process.poll() is not None:
+                evidence["termination"] = "normal"
+                evidence["exit_code"] = process.returncode
+                process.communicate(timeout=5)
+                evidence["elapsed_s"] = round(time.monotonic() - started, 3)
+                result["stages"] = [("P", "FALHA")]
+                return result
+            remaining = CATALOG_WATCHDOG_SECONDS - (time.monotonic() - started)
+            if remaining <= 0:
+                raise subprocess.TimeoutExpired("worker", CATALOG_WATCHDOG_SECONDS)
+            stdout, _ = process.communicate(input=challenge_input, timeout=remaining)
+        except subprocess.TimeoutExpired:
+            evidence["termination"] = (
+                "forced" if _stop_child(process) else "unconfirmed"
+            )
+            evidence["exit_code"] = process.poll()
+            evidence["elapsed_s"] = round(time.monotonic() - started, 3)
+            result["stages"] = [("X", "FALHA")]
+            return result
+        except Exception:  # noqa: BLE001 - never relay raw errors or output
+            evidence["termination"] = (
+                "forced" if _stop_child(process) else "unconfirmed"
+            )
+            evidence["exit_code"] = process.poll()
+            evidence["elapsed_s"] = round(time.monotonic() - started, 3)
+            result["stages"] = [("P", "FALHA")]
+            return result
+        evidence["termination"] = "normal"
+        evidence["exit_code"] = process.returncode
+        evidence["elapsed_s"] = round(time.monotonic() - started, 3)
+        child_result = _safe_result(stdout)
+        if process.returncode != (0 if _approved(child_result) else 1):
+            raise ValueError("Inconsistent child result")
+        result["stages"] = child_result["stages"] + [("P", "OK")]
+    except Exception:  # noqa: BLE001 - never relay raw errors or output
+        result["stages"] = [("P", "FALHA")]
+        if result["process"] is not None:
+            result["process"]["elapsed_s"] = round(time.monotonic() - started, 3)
     return result
 
 
@@ -390,6 +448,18 @@ def main():
         result = run_isolated()
     for code, state in result["stages"]:
         print(f"{code} {state}")
+    evidence = result.get("process")
+    if evidence:
+        for label in (
+            "parent_pid",
+            "child_pid",
+            "observed_parent_pid",
+            "exit_code",
+            "termination",
+            "elapsed_s",
+        ):
+            value = evidence[label]
+            print(f"{label}={value if value is not None else 'indisponivel'}")
     if result["total"] is not None:
         print(f"total_metadados_lidos={result['total']}")
     supervised = result["stages"][-1:] == [("P", "OK")]

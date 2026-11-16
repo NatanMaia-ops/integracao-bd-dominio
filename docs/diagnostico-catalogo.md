@@ -1,7 +1,13 @@
 # M3.4-B7 — timeout de execução do catálogo
 
-**Hardening B21:** a CLI normal agora executa o probe em processo filho com
-timeout de 45 segundos aplicado por `subprocess.run`. O filho exige desafio
+**Hardening B21/B23-A:** a CLI normal executa o probe em processo filho com
+prazo total de 45 segundos aplicado pelo supervisor. O pai registra seu PID e
+o PID retornado por `Popen`; antes de enviar o desafio ao filho, consulta de
+forma independente o PPID pelo snapshot de processos do Windows. Divergência,
+falha de observação ou filho já encerrado reprovam o ensaio. A saída mostra
+somente esses PIDs, o código de saída, o tempo decorrido e a condição de
+encerramento; não mostra linhas de comando, credenciais nem saída bruta do filho.
+O filho exige desafio
 efêmero por ambiente e stdin, além das autorizações e guardas de destino. Execução direta
 de `--worker` ou chamada real da API sem supervisor falha antes da conexão.
 `IBD_LAB_QUERY_TIMEOUT_VERIFIED=yes` **não é prova** de proteção: a leitura
@@ -13,9 +19,30 @@ nesse caso X FALHA, sem alegar rollback ou close confirmados. O desafio reduz
 execução acidental do worker, mas não é uma fronteira contra quem controla o
 processo Python e seu ambiente. Se o pai morrer fora do fluxo supervisionado,
 o encerramento de um filho já autenticado não está garantido.
-O prazo do `subprocess.run` não interrompe necessariamente a criação inicial do
+O prazo não interrompe necessariamente a criação inicial do
 processo no sistema operacional; essa limitação também precisa ser considerada
 ao avaliar travamentos antes do início do filho.
+
+Os PIDs podem ser obtidos com a conta que inicia o processo e a API de snapshot
+de processos do Windows, sem pedir privilégio administrativo no código. A
+disponibilidade efetiva precisa ser verificada no ambiente de homologação: se a
+coleta falhar, o desafio não é enviado e o resultado é FALHA. PIDs demonstram
+uma relação observada naquele instante, não autenticam o worker contra quem
+controla o ambiente/processo. `termination=normal` indica apenas fim do filho;
+`termination=forced` indica intervenção do supervisor. Em término forçado,
+rollback, `close` e desconexão do servidor **não são comprovados**. Se o
+encerramento não puder ser confirmado, `termination=unconfirmed` reprova e
+exige inspeção externa do PID antes de qualquer repetição. Saída incompleta,
+código de saída divergente, ausência de PID ou falha de observação também
+reprovam. Esta implementação e seus testes são offline; não há homologação
+conectada do monitoramento nem liberação do catálogo completo.
+
+O snapshot registra uma relação em um instante; o supervisor também consulta o
+estado do próprio filho pelo handle de `Popen` antes de liberar o desafio. Se
+ele já terminou, a execução reprova mesmo que outro processo apareça com o
+mesmo PID no snapshot. Ainda existe uma janela de corrida entre essa consulta
+e o envio por stdin; uma falha no envio reprova. Fora do Windows, a observação
+independente está indisponível e o probe real falha fechado.
 
 **Atualização B19:** o timeout nativo foi aprovado apenas para o WAITFOR
 sintético da cópia local, conforme o
