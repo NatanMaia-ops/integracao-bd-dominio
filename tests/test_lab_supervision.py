@@ -5,6 +5,7 @@ import importlib
 import importlib.util
 import io
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -450,3 +451,271 @@ def test_catalog_main_reports_supervised_success_and_failure(monkeypatch, capsys
         catalog.main()
     assert result.value.code == 1
     assert "X FALHA" in capsys.readouterr().out
+
+
+def test_catalog_initial_failure_still_has_valid_process_protocol(monkeypatch, capsys):
+    """Reproduce B23-C without launching a worker or accessing ODBC."""
+    payload = json.dumps({"stages": [["A", "FALHA"]], "total": None})
+    process = mocked_child(payload, returncode=1)
+    result = catalog.run_isolated(
+        environment=environment(),
+        popen_fn=lambda *a, **kw: process,
+        observe_fn=parent_observer,
+    )
+    assert result["stages"] == [("A", "FALHA"), ("P", "OK")]
+    assert result["process"]["termination"] == "normal"
+    assert result["process"]["exit_code"] == 1
+    monkeypatch.setattr(catalog.sys, "argv", ["lab_catalog.py"])
+    monkeypatch.setattr(catalog, "run_isolated", lambda: result)
+    with pytest.raises(SystemExit) as error:
+        catalog.main()
+    assert error.value.code == 1
+    output = capsys.readouterr().out
+    assert output.startswith("A FALHA\nP OK\n")
+    assert "synthetic-secret" not in output
+
+
+@pytest.mark.parametrize("cause", ["challenge", "config", "authorization", "mode"])
+def test_catalog_worker_initial_failures_never_build_connection(
+    cause, monkeypatch, capsys
+):
+    env = environment()
+    monkeypatch.setattr(catalog.os, "environ", env)
+    monkeypatch.setattr(catalog, "accept_child", lambda: cause != "challenge")
+    if cause == "config":
+        env.pop("IBD_DB_NAME")
+    elif cause == "authorization":
+        env["IBD_LAB_AUTHORIZED"] = "no"
+    elif cause == "mode":
+        env["IBD_LAB_CATALOG_MODE"] = "catalog"
+    build = MagicMock(side_effect=AssertionError("Connection construction forbidden"))
+    monkeypatch.setattr(catalog, "build_connection_string", build)
+    assert catalog._worker() == 1
+    assert not catalog._SUPERVISED_WORKER
+    assert catalog._safe_result(capsys.readouterr().out)["stages"] == [("A", "FALHA")]
+    build.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "key,value",
+    [
+        (supervisor.CHALLENGE_KEY, ""),
+        (supervisor.CHALLENGE_KEY, "a" * 63),
+        (supervisor.CHALLENGE_KEY, "G" * 64),
+        (supervisor.PARENT_KEY, ""),
+        (supervisor.PARENT_KEY, "not-a-pid"),
+        (supervisor.PARENT_KEY, "1" * 11),
+        (supervisor.PARENT_KEY, "0"),
+    ],
+)
+def test_challenge_invalid_environment_rejects_before_read(key, value, monkeypatch):
+    env, _ = supervisor.prepare_child({})
+    actual_parent = int(env[supervisor.PARENT_KEY])
+    monkeypatch.setattr(supervisor.os, "getppid", lambda: actual_parent)
+    env[key] = value
+    stream = MagicMock()
+    stream.isatty.return_value = False
+    assert not supervisor.accept_child(env, stream=stream)
+    stream.readline.assert_not_called()
+
+
+@pytest.mark.parametrize("cause", ["tty", "read_error", "eof", "wrong", "too_long"])
+def test_challenge_invalid_input_rejects(cause, monkeypatch):
+    env, sent = supervisor.prepare_child({})
+    monkeypatch.setattr(
+        supervisor.os, "getppid", lambda: int(env[supervisor.PARENT_KEY])
+    )
+    stream = MagicMock()
+    stream.isatty.return_value = cause == "tty"
+    stream.readline.return_value = {
+        "tty": sent,
+        "read_error": sent,
+        "eof": "",
+        "wrong": ("b" if sent[0] == "a" else "a") + sent[1:],
+        "too_long": sent[:-1] + "x\n",
+    }[cause]
+    if cause == "read_error":
+        stream.readline.side_effect = OSError("synthetic-private-detail")
+    assert not supervisor.accept_child(env, stream=stream)
+    if cause == "tty":
+        stream.readline.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "bypass_launcher,forged_parent", [(False, False), (True, False), (True, True)]
+)
+def test_real_supervisor_challenge_over_pipe_without_database_imports(
+    bypass_launcher, forged_parent
+):
+    """Compare the old launch with the production executable selector, offline."""
+    env = environment()
+    if "SystemRoot" in os.environ:
+        env["SystemRoot"] = os.environ["SystemRoot"]
+    env["IBD_TEST_EXPECTED_PREFIX"] = sys.prefix
+    env, sent = supervisor.prepare_child(env)
+    if forged_parent:
+        env[supervisor.PARENT_KEY] = "0"
+    executable = sys.executable
+    windows_venv = sys.platform == "win32" and os.path.normcase(
+        sys.executable
+    ) != os.path.normcase(sys._base_executable)
+    if bypass_launcher:
+        executable = catalog._worker_python(env)
+    code = (
+        "import os, sys, json, pytest; from pathlib import Path; "
+        "from lab_supervisor import accept_child; "
+        "from integracao_bd_dominio.config import DatabaseConfig; "
+        "cfg = DatabaseConfig.from_env(); "
+        "accepted = accept_child(); "
+        "print(json.dumps(dict(accepted=accepted, pid=os.getpid(), "
+        "ppid=os.getppid(), "
+        "prefix_matches=sys.prefix == os.environ['IBD_TEST_EXPECTED_PREFIX'], "
+        "dependency_matches=Path(pytest.__file__).is_relative_to(sys.prefix), "
+        "configuration_matches=(cfg.server, cfg.database, cfg.driver, cfg.user, "
+        "cfg.password, cfg.host) == ('IBD_M32_LAB', 'contabil_atual', "
+        "'SQL Anywhere 17', 'synthetic-user', 'synthetic-secret', None)))); "
+        "sys.exit(0 if accepted else 1)"
+    )
+    with subprocess.Popen(
+        [executable, "-B", "-c", code],
+        cwd=Path(__file__).parent,
+        env=env,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        encoding="utf-8",
+    ) as process:
+        try:
+            if sys.platform == "win32":
+                assert supervisor.observed_parent_pid(process.pid) == os.getpid()
+            stdout, stderr = process.communicate(input=sent, timeout=5)
+        finally:
+            if process.poll() is None:
+                process.kill()
+                process.communicate(timeout=5)
+    assert stderr == ""
+    checks = json.loads(stdout)
+    assert checks["prefix_matches"]
+    assert checks["dependency_matches"]
+    assert checks["configuration_matches"]
+    if windows_venv and not bypass_launcher:
+        # Popen monitors the redirector, but accept_child runs in its child.
+        assert checks["pid"] != process.pid
+        assert checks["ppid"] == process.pid
+        assert not checks["accepted"]
+        assert process.returncode == 1
+    else:
+        assert checks["pid"] == process.pid
+        assert checks["ppid"] == os.getpid()
+        assert checks["accepted"] is not forged_parent
+        assert process.returncode == (1 if forged_parent else 0)
+
+
+def test_windows_venv_launch_preserves_environment_and_challenge(monkeypatch, tmp_path):
+    base = tmp_path / "base-python.exe"
+    base.touch()
+    venv = str(tmp_path / "venv" / "Scripts" / "python.exe")
+    monkeypatch.setattr(catalog.sys, "platform", "win32")
+    monkeypatch.setattr(catalog.sys, "executable", venv)
+    monkeypatch.setattr(catalog.sys, "_base_executable", str(base))
+    env = environment()
+    env["__PYVENV_LAUNCHER__"] = "stale-launcher"
+    original = dict(env)
+    process = mocked_child()
+    launch = MagicMock(return_value=process)
+    result = catalog.run_isolated(
+        environment=env, popen_fn=launch, observe_fn=parent_observer
+    )
+    assert result["stages"][-1] == ("P", "OK")
+    args, kwargs = launch.call_args
+    assert args[0] == [
+        str(base),
+        "-B",
+        str(Path(catalog.__file__).resolve()),
+        "--worker",
+    ]
+    child_env = kwargs["env"]
+    assert child_env["__PYVENV_LAUNCHER__"] == venv
+    assert all(child_env[key] == value for key, value in environment().items())
+    assert child_env[supervisor.PARENT_KEY] == str(os.getpid())
+    assert process.communicate.call_args.kwargs["input"] == (
+        child_env[supervisor.CHALLENGE_KEY] + "\n"
+    )
+    assert env == original
+    assert child_env is not env
+
+
+@pytest.mark.parametrize(
+    "base_state", ["absent", "none", "empty", "relative", "missing", "directory"]
+)
+def test_windows_missing_base_fails_before_launch(base_state, monkeypatch, tmp_path):
+    monkeypatch.setattr(catalog.sys, "platform", "win32")
+    if base_state == "absent":
+        monkeypatch.delattr(catalog.sys, "_base_executable", raising=False)
+    else:
+        base = {
+            "none": None,
+            "empty": "",
+            "relative": "python.exe",
+            "missing": str(tmp_path / "missing.exe"),
+            "directory": str(tmp_path),
+        }[base_state]
+        monkeypatch.setattr(catalog.sys, "_base_executable", base)
+    launch, observe = MagicMock(), MagicMock()
+    env = environment()
+    original = dict(env)
+    result = catalog.run_isolated(environment=env, popen_fn=launch, observe_fn=observe)
+    assert result["stages"] == [("P", "FALHA")]
+    assert result["process"] is None
+    assert env == original
+    launch.assert_not_called()
+    observe.assert_not_called()
+
+
+def test_windows_base_interpreter_clears_stale_launcher(monkeypatch, tmp_path):
+    base = tmp_path / "python.exe"
+    base.touch()
+    monkeypatch.setattr(catalog.sys, "platform", "win32")
+    monkeypatch.setattr(catalog.sys, "executable", str(base))
+    monkeypatch.setattr(catalog.sys, "_base_executable", str(base))
+    env = {"__PYVENV_LAUNCHER__": "stale-launcher"}
+    assert catalog._worker_python(env) == str(base)
+    assert "__PYVENV_LAUNCHER__" not in env
+
+
+def test_non_windows_selection_does_not_require_base(monkeypatch):
+    monkeypatch.setattr(catalog.sys, "platform", "linux")
+    monkeypatch.delattr(catalog.sys, "_base_executable", raising=False)
+    env = environment()
+    original = dict(env)
+    assert catalog._worker_python(env) == sys.executable
+    assert env == original
+
+
+@pytest.mark.parametrize("error", [FileNotFoundError, PermissionError, OSError])
+def test_catalog_launch_error_is_masked_without_retry(error):
+    launch = MagicMock(side_effect=error("PWD=synthetic-secret"))
+    observe = MagicMock()
+    result = catalog.run_isolated(
+        environment=environment(), popen_fn=launch, observe_fn=observe
+    )
+    assert result["stages"] == [("P", "FALHA")]
+    assert result["process"] is None
+    assert "synthetic-secret" not in repr(result)
+    launch.assert_called_once()
+    observe.assert_not_called()
+
+
+def test_catalog_worker_startup_failure_is_not_protocol_success():
+    process = mocked_child("", returncode=1)
+    process.communicate.return_value = ("", "PWD=synthetic-secret")
+    result = catalog.run_isolated(
+        environment=environment(),
+        popen_fn=lambda *a, **kw: process,
+        observe_fn=parent_observer,
+    )
+    assert result["stages"] == [("P", "FALHA")]
+    assert result["process"]["exit_code"] == 1
+    assert result["process"]["termination"] == "normal"
+    assert "synthetic-secret" not in repr(result)

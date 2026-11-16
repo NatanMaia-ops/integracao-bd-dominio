@@ -1,5 +1,14 @@
 # M3.4-B7 — timeout de execução do catálogo
 
+**Correção B23-D:** no Windows, o supervisor lança o executável base do CPython
+com `__PYVENV_LAUNCHER__` definido somente no ambiente copiado do filho para
+preservar a `.venv`. Isso elimina o redirecionador intermediário e mantém o PID
+de `Popen` correspondente ao worker. Executável base ausente, inválido ou
+indisponível reprova sem fallback. Desafio, observação independente de PPID e
+guardas permanecem obrigatórios. Ver a
+[validação offline B23-D](correcao-worker-windows-b23-d.md); não houve novo
+probe conectado.
+
 **Hardening B21/B23-A:** a CLI normal executa o probe em processo filho com
 prazo total de 45 segundos aplicado pelo supervisor. O pai registra seu PID e
 o PID retornado por `Popen`; antes de enviar o desafio ao filho, consulta de

@@ -326,6 +326,26 @@ def _stop_child(process):
         return False
 
 
+def _worker_python(child_environment):
+    """Bypass the Windows venv redirector while retaining the venv configuration."""
+    if sys.platform != "win32":
+        return sys.executable
+    base = getattr(sys, "_base_executable", None)
+    if (
+        not isinstance(base, str)
+        or not base
+        or not Path(base).is_absolute()
+        or not Path(base).is_file()
+    ):
+        raise RuntimeError("Executável base do worker indisponível")
+    # Same strategy as CPython multiprocessing.popen_spawn_win32. The Popen
+    # handle must belong to the interpreter itself, not a venv redirector.
+    child_environment.pop("__PYVENV_LAUNCHER__", None)
+    if os.path.normcase(base) != os.path.normcase(sys.executable):
+        child_environment["__PYVENV_LAUNCHER__"] = sys.executable
+    return base
+
+
 def run_isolated(*, environment=None, popen_fn=None, observe_fn=None):
     """Supervise the probe and independently verify the child PID before release."""
     environment = dict(os.environ if environment is None else environment)
@@ -352,8 +372,9 @@ def run_isolated(*, environment=None, popen_fn=None, observe_fn=None):
     try:
         child_environment, challenge_input = prepare_child(environment)
         started = time.monotonic()
+        python_executable = _worker_python(child_environment)
         process = (popen_fn or subprocess.Popen)(
-            [sys.executable, "-B", str(Path(__file__).resolve()), "--worker"],
+            [python_executable, "-B", str(Path(__file__).resolve()), "--worker"],
             env=child_environment,
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
