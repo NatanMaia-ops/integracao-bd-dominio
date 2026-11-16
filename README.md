@@ -218,6 +218,10 @@ do snapshot, mostra "Dados desatualizados". O modo padrão continua `demo`.
 
 ## Painel web de demonstração
 
+Para homologação via domínio HTTPS no Easypanel, consulte o
+[Dockerfile e guia de configuração](docs/homologacao-easypanel.md).
+A imagem usa `production` com dados `demo`, preservando as restrições de HTTPS.
+
 Defina `IBD_WEB_USER`, `IBD_WEB_PASSWORD` e `IBD_WEB_SESSION_SECRET` no ambiente
 local. A chave de sessão deve ter pelo menos 32 caracteres aleatórios. Não
 salve esses valores no repositório. Execute `uv run uvicorn

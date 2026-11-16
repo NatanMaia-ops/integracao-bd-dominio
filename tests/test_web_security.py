@@ -6,6 +6,7 @@ import secrets
 
 import pytest
 from fastapi.testclient import TestClient
+from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 
 from integracao_bd_dominio.web import create_app
 
@@ -77,6 +78,46 @@ def test_development_http_only_on_localhost(monkeypatch):
     )
     assert remote_host.get("/login").status_code == 403
     assert "strict-transport-security" not in local.get("/").headers
+
+
+@pytest.mark.parametrize(
+    "trusted,peer,expected",
+    [
+        ("", "172.30.0.2", 403),
+        ("172.30.0.2", "172.30.0.2", 200),
+        ("172.30.0.2", "172.30.0.3", 403),
+    ],
+)
+def test_demo_behind_proxy_requires_explicit_trust(
+    monkeypatch, trusted, peer, expected
+):
+    configured(monkeypatch, environment="production")
+    app = create_app()
+    proxy = ProxyHeadersMiddleware(app, trusted_hosts=trusted)
+
+    async def internal_http(scope, receive, send):
+        # TLS ends at the proxy; Uvicorn receives plain HTTP on the overlay.
+        if scope["type"] == "http":
+            scope = {**scope, "scheme": "http"}
+        await proxy(scope, receive, send)
+
+    with TestClient(
+        internal_http,
+        base_url="https://ibd.example.test",
+        client=(peer, 50000),
+        headers={"X-Forwarded-Proto": "https", "X-Forwarded-For": "203.0.113.4"},
+    ) as client:
+        response = client.get("/health")
+        assert response.status_code == expected
+        if expected == 200:
+            assert response.json() == {"status": "ok", "mode": "demo"}
+            assert sign_in(client).status_code == 303
+            assert client.get("/").status_code == 200
+            assert "secure" in client.get("/login").headers["set-cookie"].lower()
+            assert (
+                client.get("/health", headers={"X-Forwarded-Proto": "http"}).status_code
+                == 403
+            )
 
 
 @pytest.mark.parametrize(

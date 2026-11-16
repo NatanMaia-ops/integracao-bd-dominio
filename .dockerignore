@@ -1,0 +1,49 @@
+# Default deny: .git, .venv, caches, tests, docs, dist, local configuration,
+# SSH keys, credentials, databases, snapshots and unknown files stay out.
+**
+!Dockerfile
+!.dockerignore
+!pyproject.toml
+!uv.lock
+!README.md
+# Directory exceptions also match descendants. Reset their children before
+# allowing individual file types, so unknown files stay excluded.
+!src/
+src/*
+!src/integracao_bd_dominio/
+src/integracao_bd_dominio/*
+!src/integracao_bd_dominio/*.py
+!src/integracao_bd_dominio/templates/
+src/integracao_bd_dominio/templates/*
+!src/integracao_bd_dominio/templates/*.html
+!src/integracao_bd_dominio/templates/components/
+src/integracao_bd_dominio/templates/components/*
+!src/integracao_bd_dominio/templates/components/*.html
+!src/integracao_bd_dominio/static/
+src/integracao_bd_dominio/static/*
+!src/integracao_bd_dominio/static/*.css
+!src/integracao_bd_dominio/static/brand/
+src/integracao_bd_dominio/static/brand/*
+!src/integracao_bd_dominio/static/brand/*.svg
+
+# Defense in depth inside otherwise allowed directories.
+**/.env*
+**/.git
+**/.venv
+**/__pycache__
+**/*.pyc
+**/*.pem
+**/*.key
+**/*.p12
+**/*.pfx
+**/id_rsa*
+**/id_ecdsa*
+**/id_ed25519*
+**/known_hosts
+**/*credential*
+**/*secret*
+**/*.db*
+**/*.sqlite*
+**/*.snapshot.json
+**/*.bak
+**/*.log
