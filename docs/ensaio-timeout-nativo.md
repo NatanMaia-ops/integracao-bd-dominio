@@ -1,5 +1,16 @@
 # M3.4-B11 — ensaio opt-in de request_timeout
 
+**Hardening B21:** a CLI normal cria um filho supervisionado com desafio
+aleatório enviado por ambiente e stdin; `--worker` sem esse desafio falha antes
+de abrir conexão. A chamada Python direta ao backend real também exige contexto
+do worker. O desafio não é inviolável contra quem controla o processo/ambiente;
+serve para impedir uso operacional acidental sem watchdog. Se o pai for
+encerrado externamente depois da autenticação do filho, não se pode garantir
+que o filho seja terminado. O watchdog de 45 s continua reprovando e descartando
+saída parcial quando intervém; rollback/close não são declarados confirmados.
+O timeout de `subprocess.run` pode não interromper a fase inicial de criação do
+processo pelo sistema operacional; não é um prazo absoluto dessa fase.
+
 **Resultado posterior M3.4-B19, informado pelo operador:** o ensaio nativo
 supervisionado foi aprovado na cópia local SQL Anywhere 17.0.11.8360:
 `request_timeout=15`, 15,062 s, diagnóstico estruturado `HY000/-1043`, todas

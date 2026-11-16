@@ -348,9 +348,10 @@ def test_parent_supervises_worker_without_secrets_in_command(resources):
     assert args[0][-1] == "--worker"
     assert SENSITIVE not in repr(args)
     assert kwargs["timeout"] == 45 > lab.QUERY_TIMEOUT_SECONDS
-    assert kwargs["stdin"] == subprocess.DEVNULL
+    assert kwargs["input"] == kwargs["env"]["IBD_LAB_CHILD_CHALLENGE"] + "\n"
+    assert kwargs["env"]["IBD_LAB_PARENT_PID"].isdecimal()
     assert kwargs["capture_output"] and not kwargs["check"]
-    assert kwargs["env"] == environment()
+    assert {key: kwargs["env"][key] for key in environment()} == environment()
 
 
 def test_external_limit_is_failure_even_with_partial_success_output(resources):

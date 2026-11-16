@@ -371,6 +371,7 @@ def test_pooling_disabled_before_first_real_backend_call_with_mock_connection(
         return resources.connection
 
     monkeypatch.setattr(lab, "os", SimpleNamespace(name="nt"))
+    monkeypatch.setattr(lab, "_SUPERVISED_WORKER", True)
     monkeypatch.setattr(mock_odbc, "connect", connect)
     assert lab.approved(diagnose(resources, connect_fn=None))
 

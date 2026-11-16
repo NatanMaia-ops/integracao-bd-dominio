@@ -243,7 +243,9 @@ def test_supervisor_forwards_complete_environment_and_uses_same_interpreter(reso
     assert lab.approved(result) and ("P", "OK") in result["stages"]
     args, kwargs = run.call_args
     assert args[0][0] == lab.sys.executable
-    assert kwargs["env"] == env and kwargs["timeout"] == 45
+    assert {key: kwargs["env"][key] for key in env} == env
+    assert kwargs["input"] == kwargs["env"]["IBD_LAB_CHILD_CHALLENGE"] + "\n"
+    assert kwargs["timeout"] == 45
     assert SENSITIVE not in repr(args)
 
 
@@ -305,6 +307,7 @@ def test_worker_loads_received_environment_and_stops_after_identity(
 ):
     monkeypatch.setattr(lab, "os", SimpleNamespace(name="nt", environ=environment()))
     monkeypatch.setattr(lab.DatabaseConfig, "from_env", lambda: config())
+    monkeypatch.setattr(lab, "accept_child", lambda environment: True)
     assert lab._worker() == 0
     output = capsys.readouterr().out
     result = json.loads(output)

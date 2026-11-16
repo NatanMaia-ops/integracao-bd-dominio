@@ -1,5 +1,11 @@
 # M3.4-B9 — expiração efetiva do timeout ODBC
 
+**Hardening B21:** a execução direta de `--worker` exige agora o desafio
+efêmero do supervisor por ambiente e stdin; sem ele não há conexão. A execução
+normal continua sujeita ao watchdog de 45 segundos. O desafio não protege contra
+controle malicioso do próprio processo Python e não substitui isolamento do
+laboratório.
+
 Na M3.4-B13, a abertura do ensaio foi subdividida em B2a–B2d e recebeu um
 [probe somente de conexão](diagnostico-conexao-supervisionada.md), sem SET/WAITFOR.
 Os resultados B9/B10 abaixo são históricos e usavam o código agregado B2.

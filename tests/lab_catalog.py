@@ -1,16 +1,22 @@
 """Diagnóstico opt-in de metadados; não consulta registros de funcionários."""
 
 import ctypes
+import json
 import os
-from pathlib import PureWindowsPath
+import subprocess
+import sys
+from pathlib import Path, PureWindowsPath
 
 from lab_integration import local_lab_destination_allowed
+from lab_supervisor import accept_child, prepare_child
 
 from integracao_bd_dominio.config import DatabaseConfig
 from integracao_bd_dominio.database import build_connection_string
 from integracao_bd_dominio.queries import rows_to_dicts
 
 MAX_METADATA_ROWS = 500
+CATALOG_WATCHDOG_SECONDS = 45
+_SUPERVISED_WORKER = False
 QUERY_TIMEOUT_SECONDS = 15
 SQL_ATTR_QUERY_TIMEOUT = 0  # ODBC sql.h: atributo do statement, não da conexão.
 EXPECTED_FILE = PureWindowsPath(r"C:\IBD-Laboratorio\homologacao-m32\contabil.db")
@@ -166,6 +172,9 @@ def diagnose_catalog(
             mode == "catalog" and timeout_verified is not True
         ):
             raise ValueError("Timeout ainda não homologado para catálogo completo")
+        if connect_fn is None and (not _SUPERVISED_WORKER or mode == "catalog"):
+            # B19 comprova somente WAITFOR sintético, não consulta/fetch do catálogo.
+            raise RuntimeError("Leitura real sem proteção homologada")
         result["stages"].append((stage, "OK"))
         stage = "B1"
         connection_string = (
@@ -248,7 +257,8 @@ def read_catalog(config, *, authorized, connect_fn=None, timeout_verified=False)
     return result["rows"]
 
 
-def main():
+def _run_catalog():
+    """Executor local usado pelos testes com conexão injetada; real exige worker."""
     if os.environ.get("IBD_LAB_CATALOG_RUN") != "yes":
         print("A FALHA")
         raise SystemExit(1)
@@ -269,6 +279,122 @@ def main():
         print(f"total_metadados_lidos={result['total']}")
     if any(state == "FALHA" for _, state in result["stages"]):
         raise SystemExit(1)
+
+
+def _approved(result):
+    stages = result["stages"]
+    required = ("A", "B1", "B2", "B3", "B4", "C", "D", "T", "G", "H")
+    return stages == [(code, "OK") for code in required] and result["total"] is None
+
+
+def _safe_result(payload):
+    if not isinstance(payload, str) or len(payload) > 2048:
+        raise ValueError("Resposta inválida")
+    value = json.loads(payload)
+    if not isinstance(value, dict) or set(value) != {"stages", "total"}:
+        raise ValueError("Resposta inválida")
+    allowed = ("A", "B1", "B2", "B3", "B4", "C", "D", "T", "G", "H")
+    stages = value["stages"]
+    if not isinstance(stages, list) or not 1 <= len(stages) <= len(allowed):
+        raise ValueError("Etapas inválidas")
+    seen = []
+    for item in stages:
+        if (
+            not isinstance(item, list)
+            or len(item) != 2
+            or item[0] not in allowed
+            or item[1] not in ("OK", "FALHA")
+            or item[0] in seen
+        ):
+            raise ValueError("Etapa inválida")
+        seen.append(item[0])
+    if seen != sorted(seen, key=allowed.index):
+        raise ValueError("Etapas fora de ordem")
+    if value["total"] is not None:
+        raise ValueError("Total inesperado no probe")
+    return {"stages": [tuple(item) for item in stages], "total": None, "rows": []}
+
+
+def run_isolated(*, environment=None, run_fn=None):
+    """Supervisionar todo acesso real, inclusive abertura e encerramento."""
+    environment = dict(os.environ if environment is None else environment)
+    result = {"stages": [], "total": None, "rows": []}
+    try:
+        if environment.get("IBD_LAB_CATALOG_RUN") != "yes":
+            raise ValueError("Autorização ausente")
+        config = DatabaseConfig(
+            server=environment.get("IBD_DB_SERVER", ""),
+            database=environment.get("IBD_DB_NAME", ""),
+            driver=environment.get("IBD_DB_DRIVER", ""),
+            user=environment.get("IBD_DB_USER"),
+            password=environment.get("IBD_DB_PASSWORD"),
+            host=environment.get("IBD_DB_HOST"),
+        )
+        _validate_config(config, environment.get("IBD_LAB_AUTHORIZED") == "yes")
+        if environment.get("IBD_LAB_CATALOG_MODE", "probe") != "probe":
+            raise ValueError("Catálogo completo não homologado")
+    except Exception:  # noqa: BLE001 - nunca expor configuração
+        result["stages"] = [("A", "FALHA")]
+        return result
+    try:
+        child_environment, challenge_input = prepare_child(environment)
+        completed = (run_fn or subprocess.run)(
+            [sys.executable, "-B", str(Path(__file__).resolve()), "--worker"],
+            env=child_environment,
+            input=challenge_input,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=CATALOG_WATCHDOG_SECONDS,
+            check=False,
+        )
+        result = _safe_result(completed.stdout)
+        if completed.returncode != (0 if _approved(result) else 1):
+            raise ValueError("Saída divergente")
+        result["stages"].append(("P", "OK"))
+    except subprocess.TimeoutExpired:
+        result = {"stages": [("X", "FALHA")], "total": None, "rows": []}
+    except Exception:  # noqa: BLE001 - não retransmitir stdout/stderr brutos
+        result = {"stages": [("P", "FALHA")], "total": None, "rows": []}
+    return result
+
+
+def _worker():
+    global _SUPERVISED_WORKER
+    result = {"stages": [("A", "FALHA")], "total": None, "rows": []}
+    if accept_child():
+        _SUPERVISED_WORKER = True
+        try:
+            config = DatabaseConfig.from_env()
+            result = diagnose_catalog(
+                config,
+                authorized=os.environ.get("IBD_LAB_AUTHORIZED") == "yes"
+                and os.environ.get("IBD_LAB_CATALOG_RUN") == "yes",
+                mode=os.environ.get("IBD_LAB_CATALOG_MODE", "probe"),
+                timeout_verified=False,
+            )
+        except Exception:  # noqa: BLE001 - configuração e erros ODBC são sensíveis
+            result = {"stages": [("A", "FALHA")], "total": None, "rows": []}
+        finally:
+            _SUPERVISED_WORKER = False
+    print(json.dumps({"stages": result["stages"], "total": result["total"]}))
+    return 0 if _approved(result) else 1
+
+
+def main():
+    if sys.argv[1:] == ["--worker"]:
+        raise SystemExit(_worker())
+    if sys.argv[1:]:
+        result = {"stages": [("A", "FALHA")], "total": None, "rows": []}
+    else:
+        result = run_isolated()
+    for code, state in result["stages"]:
+        print(f"{code} {state}")
+    if result["total"] is not None:
+        print(f"total_metadados_lidos={result['total']}")
+    supervised = result["stages"][-1:] == [("P", "OK")]
+    child_result = {**result, "stages": result["stages"][:-1]}
+    raise SystemExit(0 if supervised and _approved(child_result) else 1)
 
 
 if __name__ == "__main__":

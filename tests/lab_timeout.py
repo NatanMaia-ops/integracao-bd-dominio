@@ -28,6 +28,7 @@ from lab_request_timeout import (
     validate_diagnostics,
     verify_request_timeout,
 )
+from lab_supervisor import accept_child, prepare_child
 
 from integracao_bd_dominio.config import DatabaseConfig
 from integracao_bd_dominio.database import build_connection_string
@@ -36,6 +37,7 @@ from integracao_bd_dominio.database import build_connection_string
 # CHECK EVERY controla somente a verificação de cancelamento, em milissegundos.
 WAIT_SQL = "WAITFOR DELAY '00:00:30' CHECK EVERY 250"
 EXTERNAL_TIMEOUT_SECONDS = 45
+_SUPERVISED_WORKER = False
 MIN_ELAPSED_SECONDS = QUERY_TIMEOUT_SECONDS - 1
 MAX_ELAPSED_SECONDS = 25
 OPEN_STAGES = ("A", "B1", "B2a", "B2b", "B2c", "B2d", "B3", "B4", "C", "D")
@@ -183,6 +185,8 @@ def diagnose_timeout(
         _validate_config(config, authorized)
         if expiration_authorized is not True:
             raise ValueError("Autorização específica ausente")
+        if connect_fn is None and not _SUPERVISED_WORKER:
+            raise RuntimeError("Execução real exige supervisor")
         if (
             type(connection_only) is not bool
             or mode not in ("odbc", "native")
@@ -405,10 +409,11 @@ def run_isolated(*, environment=None, run_fn=None):
         result["stages"] = [("A", "FALHA")]
         return result
     try:
+        child_environment, challenge_input = prepare_child(environment)
         completed = (run_fn or subprocess.run)(
             [sys.executable, "-B", str(Path(__file__).resolve()), "--worker"],
-            env=environment,
-            stdin=subprocess.DEVNULL,
+            env=child_environment,
+            input=challenge_input,
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -435,25 +440,32 @@ def run_isolated(*, environment=None, run_fn=None):
 
 
 def _worker():
+    global _SUPERVISED_WORKER
     environment = dict(os.environ)
     mode = environment.get("IBD_LAB_TIMEOUT_MODE", "odbc")
     probe_flag = environment.get("IBD_LAB_TIMEOUT_CONNECT_ONLY", "no")
     try:
+        if not accept_child(environment):
+            raise ValueError("Supervisor não confirmado")
         if probe_flag not in ("yes", "no"):
             raise ValueError("Tipo de ensaio inválido")
-        result = diagnose_timeout(
-            DatabaseConfig.from_env(),
-            authorized=environment.get("IBD_LAB_AUTHORIZED") == "yes",
-            expiration_authorized=environment.get("IBD_LAB_TIMEOUT_EXPIRATION_RUN")
-            == "yes",
-            mode=mode,
-            native_set_authorized=environment.get(
-                "IBD_LAB_REQUEST_TIMEOUT_SET_AUTHORIZED"
+        _SUPERVISED_WORKER = True
+        try:
+            result = diagnose_timeout(
+                DatabaseConfig.from_env(),
+                authorized=environment.get("IBD_LAB_AUTHORIZED") == "yes",
+                expiration_authorized=environment.get("IBD_LAB_TIMEOUT_EXPIRATION_RUN")
+                == "yes",
+                mode=mode,
+                native_set_authorized=environment.get(
+                    "IBD_LAB_REQUEST_TIMEOUT_SET_AUTHORIZED"
+                )
+                == "yes",
+                connection_only=probe_flag == "yes",
+                received_environment=environment,
             )
-            == "yes",
-            connection_only=probe_flag == "yes",
-            received_environment=environment,
-        )
+        finally:
+            _SUPERVISED_WORKER = False
     except Exception:  # noqa: BLE001 - configuração não deve aparecer no protocolo
         result = _result(
             mode if mode in ("odbc", "native") else "odbc", probe_flag == "yes"

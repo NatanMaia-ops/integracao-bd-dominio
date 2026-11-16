@@ -1,10 +1,27 @@
 # M3.4-B7 — timeout de execução do catálogo
 
+**Hardening B21:** a CLI normal agora executa o probe em processo filho com
+timeout de 45 segundos aplicado por `subprocess.run`. O filho exige desafio
+efêmero por ambiente e stdin, além das autorizações e guardas de destino. Execução direta
+de `--worker` ou chamada real da API sem supervisor falha antes da conexão.
+`IBD_LAB_QUERY_TIMEOUT_VERIFIED=yes` **não é prova** de proteção: a leitura
+completa real do catálogo está bloqueada no código, inclusive se essa variável
+for definida. O modo `catalog` continua exercitável somente com conexão
+simulada nos testes. Um futuro ensaio completo exigirá revisão própria do
+timeout da consulta e dos fetches. O watchdog mata/aguarda o filho ao expirar;
+nesse caso X FALHA, sem alegar rollback ou close confirmados. O desafio reduz
+execução acidental do worker, mas não é uma fronteira contra quem controla o
+processo Python e seu ambiente. Se o pai morrer fora do fluxo supervisionado,
+o encerramento de um filho já autenticado não está garantido.
+O prazo do `subprocess.run` não interrompe necessariamente a criação inicial do
+processo no sistema operacional; essa limitação também precisa ser considerada
+ao avaliar travamentos antes do início do filho.
+
 **Atualização B19:** o timeout nativo foi aprovado apenas para o WAITFOR
 sintético da cópia local, conforme o
-[registro B18/B19](revisao-aceite-timeout-nativo.md). O catálogo não tem
-supervisor externo próprio e a eficácia do timeout em sua consulta e nos fetches
-não foi homologada. Não definir `IBD_LAB_QUERY_TIMEOUT_VERIFIED=yes` com base
+[registro B18/B19](revisao-aceite-timeout-nativo.md). Na B19, o catálogo ainda
+não tinha supervisor externo próprio; a eficácia do timeout em sua consulta e
+nos fetches não foi homologada. Não definir `IBD_LAB_QUERY_TIMEOUT_VERIFIED=yes` com base
 nesse ensaio.
 
 O [ensaio nativo M3.4-B11](ensaio-timeout-nativo.md) é um modo independente,
@@ -76,15 +93,14 @@ não comprovam expiração efetiva.
 
 Por isso o modo padrão é **probe**, que valida identidade/arquivo e executa
 somente SELECT 1 com o atributo configurado e relido. Não consulta o catálogo.
-O modo **catalog** exige tanto `IBD_LAB_CATALOG_MODE=catalog` quanto
-`IBD_LAB_QUERY_TIMEOUT_VERIFIED=yes`, além da autorização existente. A função
-`read_catalog` também exige `timeout_verified=True`. Esse sinalizador é uma
-declaração operacional externa, não prova automática de eficácia.
-Só defini-lo após ensaio separado e autorizado de expiração real de um SELECT
-sintético, com duração observada e liberação de recursos verificadas. Não há
-consulta lenta nem avanço automático ao catálogo neste script. Caso o driver
-não suporte configuração/leitura ou a expiração não seja comprovada, manter
-o catálogo completo bloqueado e revisar as restrições antes de outra solução.
+**Histórico B7:** o modo **catalog** exigia `IBD_LAB_CATALOG_MODE=catalog` e
+`IBD_LAB_QUERY_TIMEOUT_VERIFIED=yes`; `read_catalog` exigia
+`timeout_verified=True`. Esses sinalizadores eram declarações operacionais,
+não prova técnica. **Estado B21:** a CLI supervisionada aceita apenas `probe`,
+e `diagnose_catalog`/`read_catalog` bloqueiam o backend real em modo `catalog`
+mesmo que ambos os sinalizadores sejam fornecidos. A liberação futura exigirá
+revisão do limite da consulta e dos fetches, além de nova alteração explícita
+do código. Os testes com conexão injetada não demonstram essa eficácia real.
 
 ## Comparação estática dos conectores
 
@@ -235,7 +251,8 @@ try {
 ```
 
 Não usar redirecionamento de saída, transcript ou opções de captura em arquivo.
-A saída contém somente códigos A–H (com B1–B4), `OK`/`FALHA` e a contagem, quando disponível.
+A saída do probe supervisionado contém somente códigos A–H (com B1–B4),
+`P OK`/`P FALHA` ou `X FALHA`, `OK`/`FALHA` e a contagem, quando disponível.
 Não contém valores das propriedades nem linhas do catálogo. Nome sugestivo e
 nulabilidade não definem regra trabalhista; nenhuma coluna será usada para
 classificar empregados até validar sua semântica e seus códigos em outra etapa.

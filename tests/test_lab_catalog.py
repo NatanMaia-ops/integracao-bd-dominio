@@ -230,7 +230,7 @@ def test_no_execution_without_opt_in(monkeypatch):
     run = MagicMock()
     monkeypatch.setattr(lab, "diagnose_catalog", run)
     with pytest.raises(SystemExit) as caught:
-        lab.main()
+        lab._run_catalog()
     assert caught.value.code == 1
     run.assert_not_called()
 
@@ -248,7 +248,7 @@ def test_main_only_prints_stages_and_total(connection, monkeypatch, capsys):
         "diagnose_catalog",
         lambda cfg, **kw: original(cfg, **kw, connect_fn=lambda *a, **kwargs: conn),
     )
-    lab.main()
+    lab._run_catalog()
     output = capsys.readouterr().out
     assert (
         output
@@ -313,7 +313,7 @@ def test_cli_categorizes_each_failure_without_sensitive_output(
         lambda cfg, **kw: original(cfg, **kw, connect_fn=connect),
     )
     with pytest.raises(SystemExit) as caught:
-        lab.main()
+        lab._run_catalog()
     assert caught.value.code == 1
     output = capsys.readouterr().out
     expected = [f"{code} OK" for code in STAGES[: STAGES.index(stage)]]
@@ -382,7 +382,7 @@ def test_config_construction_error_is_A(monkeypatch, capsys):
         MagicMock(side_effect=ValueError("PWD=synthetic-secret")),
     )
     with pytest.raises(SystemExit) as caught:
-        lab.main()
+        lab._run_catalog()
     assert caught.value.code == 1
     assert capsys.readouterr().out == "A FALHA\n"
 
