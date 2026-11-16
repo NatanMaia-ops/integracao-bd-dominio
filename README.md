@@ -259,6 +259,12 @@ que a proteção seja consistente entre processos. Após o prazo, o acesso é
 liberado automaticamente. Confirme a origem registrada pelo ASGI em uma
 homologação isolada antes de abrir o acesso.
 
+O peer confiável também precisa normalizar os cabeçalhos com base no transporte
+real. Com `forwardedHeaders.insecure=true` no Traefik, confiar somente no seu
+IP não autentica o HTTPS externo; um endpoint compartilhado do Swarm amplia
+essa ambiguidade. Não liberar dados reais antes dos critérios do
+[parecer de segurança do proxy](docs/seguranca-proxy-https.md).
+
 As páginas e PDFs autenticados enviam `Cache-Control: no-store`, `nosniff`,
 `Referrer-Policy: same-origin` e uma CSP que permite o CSS local e o Bootstrap
 do CDN, sem scripts. Essa política mantém a origem nos POSTs de formulário

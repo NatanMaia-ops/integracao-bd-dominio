@@ -1,5 +1,11 @@
 # Painel demo no Easypanel
 
+**Antes de dados reais:** o peer confiável deve normalizar os cabeçalhos com
+base em uma origem autenticada do esquema. Confiar no IP de um Traefik que usa
+`forwardedHeaders.insecure=true`, ou em um endpoint compartilhado do Swarm, não
+basta. Ver o [parecer sobre proxy HTTPS](seguranca-proxy-https.md), com alternativas,
+limites, testes e reversão. O 200 da homologação não libera dados reais.
+
 ## Escopo e configuração da imagem
 
 O `Dockerfile` da raiz executa somente
