@@ -9,12 +9,14 @@ from datetime import date, datetime, timedelta
 from ipaddress import ip_address
 from pathlib import Path
 from threading import Lock
+from typing import Annotated
 from urllib.parse import urlsplit
 
 from fastapi import FastAPI, Form, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
+from pydantic import BeforeValidator
 from starlette.middleware.sessions import SessionMiddleware
 
 from integracao_bd_dominio.demo_data import DemoSource, ReportSource
@@ -41,6 +43,16 @@ CONTENT_SECURITY_POLICY = (
     "img-src 'self' data:; font-src 'self' data:; "
     "object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
 )
+
+
+def _empty_filter_as_none(value):
+    """HTML GET forms send empty controls; validate every nonempty value normally."""
+    return None if value == "" else value
+
+
+OptionalCompanyFilter = Annotated[int | None, BeforeValidator(_empty_filter_as_none)]
+OptionalDateFilter = Annotated[date | None, BeforeValidator(_empty_filter_as_none)]
+OptionalTextFilter = Annotated[str | None, BeforeValidator(_empty_filter_as_none)]
 
 
 class LoginLimiter:
@@ -387,7 +399,9 @@ def create_app(source: ReportSource | None = None) -> FastAPI:
 
     @app.get("/vacations", response_class=HTMLResponse)
     def vacations_page(
-        request: Request, company: int | None = None, status: str | None = None
+        request: Request,
+        company: OptionalCompanyFilter = None,
+        status: OptionalTextFilter = None,
     ):
         current = report_source(request)
         rows = select_vacations(current, company=company, status=status)
@@ -406,11 +420,11 @@ def create_app(source: ReportSource | None = None) -> FastAPI:
     @app.get("/asos", response_class=HTMLResponse)
     def asos_page(
         request: Request,
-        company: int | None = None,
-        type: str | None = None,
-        status: str | None = None,
-        expiration_from: date | None = None,
-        expiration_to: date | None = None,
+        company: OptionalCompanyFilter = None,
+        type: OptionalTextFilter = None,
+        status: OptionalTextFilter = None,
+        expiration_from: OptionalDateFilter = None,
+        expiration_to: OptionalDateFilter = None,
     ):
         current = report_source(request)
         rows = select_asos(
@@ -467,7 +481,9 @@ def create_app(source: ReportSource | None = None) -> FastAPI:
 
     @app.get("/vacations.pdf")
     def vacations_pdf(
-        request: Request, company: int | None = None, status: str | None = None
+        request: Request,
+        company: OptionalCompanyFilter = None,
+        status: OptionalTextFilter = None,
     ):
         return pdf_response(
             request,
@@ -479,11 +495,11 @@ def create_app(source: ReportSource | None = None) -> FastAPI:
     @app.get("/asos.pdf")
     def asos_pdf(
         request: Request,
-        company: int | None = None,
-        type: str | None = None,
-        status: str | None = None,
-        expiration_from: date | None = None,
-        expiration_to: date | None = None,
+        company: OptionalCompanyFilter = None,
+        type: OptionalTextFilter = None,
+        status: OptionalTextFilter = None,
+        expiration_from: OptionalDateFilter = None,
+        expiration_to: OptionalDateFilter = None,
     ):
         return pdf_response(
             request,
