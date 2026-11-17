@@ -4,6 +4,7 @@ import argparse
 import json
 import os
 import sqlite3
+import stat
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from uuid import UUID
@@ -205,11 +206,65 @@ def _open_readonly(path):
     return connection
 
 
+_UNSET_GID = object()
+
+
+def _sqlite_read_gid():
+    """Valida a configuração antes de iniciar uma importação/restauração."""
+    if os.name == "nt":
+        return None
+    value = os.environ.get("IBD_SQLITE_READ_GID")
+    if value is None:
+        return None
+    if len(value) > 10 or not value.isascii() or not value.isdecimal():
+        raise ValueError("IBD_SQLITE_READ_GID deve ser um GID decimal positivo")
+    gid = int(value)
+    if not 0 < gid < 2**32 - 1:
+        raise ValueError("IBD_SQLITE_READ_GID fora do intervalo permitido")
+    import grp
+
+    try:
+        grp.getgrgid(gid)
+    except KeyError as error:
+        raise ValueError("IBD_SQLITE_READ_GID não identifica um grupo") from error
+    return gid
+
+
+def apply_sqlite_permissions(path, *, read_gid=_UNSET_GID):
+    """Restringe o SQLite antes de mudar grupo; backups não usam esta política."""
+    if os.name == "nt":
+        return
+    gid = _sqlite_read_gid()
+    if read_gid is not _UNSET_GID and read_gid != gid:
+        raise ValueError("IBD_SQLITE_READ_GID mudou durante a operação")
+    path = Path(path)
+    info = path.lstat()
+    if not stat.S_ISREG(info.st_mode):
+        raise ValueError("SQLite deve ser arquivo regular")
+    if gid is None:
+        path.chmod(0o600)
+        return
+    if info.st_gid == gid and stat.S_IMODE(info.st_mode) == 0o640:
+        return
+    path.chmod(0o600)
+    if info.st_gid != gid:
+        os.chown(path, -1, gid)
+    path.chmod(0o640)
+
+
 def import_snapshot(path, snapshot, *, allow_empty=False, authorization_reason=None):
     validate_snapshot(snapshot)
     db_path = database_path(path)
+    read_gid = _sqlite_read_gid()
     if not db_path.parent.is_dir():
         raise ValueError("Diretório do SQLite não existe")
+    if os.name != "nt":
+        try:
+            descriptor = os.open(db_path, os.O_CREAT | os.O_EXCL | os.O_RDWR, 0o600)
+        except FileExistsError:
+            pass
+        else:
+            os.close(descriptor)
     connection = _open(db_path)
     try:
         connection.execute("BEGIN IMMEDIATE")
@@ -314,8 +369,7 @@ def import_snapshot(path, snapshot, *, allow_empty=False, authorization_reason=N
             ),
         )
         connection.commit()
-        if os.name != "nt":
-            db_path.chmod(0o600)
+        apply_sqlite_permissions(db_path, read_gid=read_gid)
         return True
     except Exception:
         connection.rollback()

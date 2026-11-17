@@ -1,6 +1,7 @@
 """Backup e retenção usando apenas SQLite e snapshots sintéticos."""
 
 import os
+import stat
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from uuid import uuid4
@@ -71,10 +72,53 @@ def test_backup_restore_and_pre_restore_copy(tmp_path):
         maintenance.restore_sqlite(backup, db, backups, inbox)
     maintenance.restore_sqlite(backup, db, backups, inbox, offline_confirmed=True)
     assert load_snapshot(db)["snapshot_id"] == first["snapshot_id"]
+    if os.name != "nt":
+        assert stat.S_IMODE(db.stat().st_mode) == 0o600
     assert any(
         load_snapshot(path)["snapshot_id"] == second["snapshot_id"]
         for path in backups.glob("*.sqlite3")
     )
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Permissões POSIX")
+def test_restore_applies_group_policy_but_backups_remain_private(tmp_path, monkeypatch):
+    gid = os.getgid()
+    if gid <= 0:
+        pytest.skip("GID atual não é positivo")
+    inbox, backups, db = folders(tmp_path)
+    first = sample(generated_at=datetime.now(UTC) - timedelta(minutes=2))
+    second = sample(generated_at=datetime.now(UTC) - timedelta(minutes=1))
+    monkeypatch.delenv("IBD_SQLITE_READ_GID", raising=False)
+    import_snapshot(db, first)
+    saved = maintenance.backup_sqlite(db, backups)
+    import_snapshot(db, second)
+    monkeypatch.setenv("IBD_SQLITE_READ_GID", str(gid))
+    maintenance.restore_sqlite(saved, db, backups, inbox, offline_confirmed=True)
+    assert load_snapshot(db)["snapshot_id"] == first["snapshot_id"]
+    assert db.stat().st_gid == gid
+    assert stat.S_IMODE(db.stat().st_mode) == 0o640
+    assert all(
+        stat.S_IMODE(path.stat().st_mode) == 0o600 for path in backups.glob("*.sqlite3")
+    )
+
+
+def test_restore_permission_failure_keeps_current_database(tmp_path, monkeypatch):
+    inbox, backups, db = folders(tmp_path)
+    first = sample(generated_at=datetime.now(UTC) - timedelta(minutes=2))
+    second = sample(generated_at=datetime.now(UTC) - timedelta(minutes=1))
+    import_snapshot(db, first)
+    saved = maintenance.backup_sqlite(db, backups)
+    import_snapshot(db, second)
+    monkeypatch.setattr(
+        maintenance,
+        "apply_sqlite_permissions",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(PermissionError("synthetic")),
+    )
+    with pytest.raises(PermissionError):
+        maintenance.restore_sqlite(saved, db, backups, inbox, offline_confirmed=True)
+    assert load_snapshot(db)["snapshot_id"] == second["snapshot_id"]
+    assert load_snapshot(saved)["snapshot_id"] == first["snapshot_id"]
+    assert not list(db.parent.glob(".backup-*.tmp"))
 
 
 def test_backup_failure_preserves_sqlite_and_previous_backup(tmp_path, monkeypatch):

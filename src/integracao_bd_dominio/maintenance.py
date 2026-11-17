@@ -13,7 +13,12 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from uuid import uuid4
 
-from integracao_bd_dominio.snapshots import database_path, load_snapshot
+from integracao_bd_dominio.snapshots import (
+    _sqlite_read_gid,
+    apply_sqlite_permissions,
+    database_path,
+    load_snapshot,
+)
 from integracao_bd_dominio.sync import _private_directory, _trusted_inbox, exclusive_run
 
 BACKUP_NAME = re.compile(r"panel-\d{8}T\d{6}Z-[0-9a-f-]{36}\.sqlite3")
@@ -196,12 +201,14 @@ def restore_sqlite(
         raise ValueError("Backup fora do diretório autorizado")
     _regular_child(backup, directory, BACKUP_NAME)
     db = database_path(database)
+    read_gid = _sqlite_read_gid()
     if not db.parent.is_dir():
         raise ValueError("Diretório do SQLite inexistente")
     with exclusive_run(inbox, "receiver"), exclusive_run(directory, "backup"):
         _check_sqlite(backup)
         temporary = _copy_sqlite(backup, db.parent)
         try:
+            apply_sqlite_permissions(temporary, read_gid=read_gid)
             if db.exists():
                 _backup_unlocked(db, directory)  # Cópia anterior obrigatória.
             os.replace(temporary, db)
