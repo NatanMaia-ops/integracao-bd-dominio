@@ -202,3 +202,53 @@ def test_stored_source_and_web_modes(tmp_path, monkeypatch):
 def test_reject_database_inside_repository():
     with pytest.raises(ValueError):
         import_snapshot("snapshot.sqlite3", snapshot())
+
+
+def test_readonly_connection_allows_select_but_rejects_write(tmp_path):
+    import sqlite3
+
+    from integracao_bd_dominio.snapshots import _open_readonly
+
+    path = tmp_path / "readonly.sqlite3"
+
+    with sqlite3.connect(path) as connection:
+        connection.execute("CREATE TABLE example (id INTEGER PRIMARY KEY, value TEXT)")
+        connection.execute(
+            "INSERT INTO example (value) VALUES (?)",
+            ("original",),
+        )
+
+    connection = _open_readonly(path)
+
+    try:
+        rows = connection.execute("SELECT value FROM example").fetchall()
+
+        assert [row["value"] for row in rows] == ["original"]
+
+        with pytest.raises(sqlite3.OperationalError):
+            connection.execute(
+                "INSERT INTO example (value) VALUES (?)",
+                ("modified",),
+            )
+    finally:
+        connection.close()
+
+    with sqlite3.connect(path) as connection:
+        count = connection.execute("SELECT COUNT(*) FROM example").fetchone()[0]
+
+    assert count == 1
+
+
+def test_readonly_connection_does_not_create_missing_database(tmp_path):
+    import sqlite3
+
+    from integracao_bd_dominio.snapshots import _open_readonly
+
+    path = tmp_path / "missing.sqlite3"
+
+    assert not path.exists()
+
+    with pytest.raises(sqlite3.OperationalError):
+        _open_readonly(path)
+
+    assert not path.exists()

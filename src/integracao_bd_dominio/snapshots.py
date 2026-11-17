@@ -198,6 +198,13 @@ def _open(path):
     return connection
 
 
+def _open_readonly(path):
+    uri = Path(path).as_uri() + "?mode=ro"
+    connection = sqlite3.connect(uri, uri=True)
+    connection.row_factory = sqlite3.Row
+    return connection
+
+
 def import_snapshot(path, snapshot, *, allow_empty=False, authorization_reason=None):
     validate_snapshot(snapshot)
     db_path = database_path(path)
@@ -321,7 +328,7 @@ def load_snapshot(path):
     db_path = database_path(path)
     if not db_path.is_file():
         return None
-    connection = _open(db_path)
+    connection = _open_readonly(db_path)
     try:
         connection.execute("BEGIN")
         meta = connection.execute(
