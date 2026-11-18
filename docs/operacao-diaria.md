@@ -144,6 +144,14 @@ ReadWritePaths=/srv/ibd /var/lib/ibd /var/backups/ibd
 
 ## Retenção, backup e restauração
 
+O receptor mantém `incidents.sqlite3` no diretório de controle (no próprio inbox apenas no modo legado privado). O histórico registra o identificador, horário UTC, motivo, estados e metadados de identidade da entrada. O conteúdo do snapshot não é copiado para o histórico. Nomes fora do padrão são contabilizados para inspeção sem persistir o nome recebido. O banco experimental sem versão é migrado em uma transação para a versão 1. Linhas antigas são preservadas e não recebem uma intenção retroativa.
+
+Antes de mover um arquivo rejeitado, o receptor confirma no histórico a intenção e o nome exato da quarentena. Na retomada, sob o lock do receptor, só repete a movimentação se a origem ainda corresponder à intenção e o destino estiver ausente. Só confirma uma movimentação quando a origem está ausente e o destino planejado tem a identidade esperada. Divergências ficam pendentes de inspeção e os caminhos associados ficam protegidos da importação ou retenção automática. Entradas não regulares detectadas antes da movimentação ficam no inbox. A confirmação de quarentena mantém a resolução do incidente pendente.
+
+Para inspecionar pendências, use `list_pending_incidents()` no diretório de controle, com a identidade do importador e sem receptor ou manutenção em execução. Em caso de evidência ambígua, preserve os arquivos e examine a origem e o destino com o responsável pela operação. Ainda não há CLI de resolução nem política de expurgo do histórico.
+
+O histórico usa rollback journal local e recusa WAL, links e auxiliares inseguros. Em POSIX, mantenha o banco em `0600` e os diretórios de controle e seus ancestrais protegidos contra substituição por outras identidades. Em Windows, audite as ACLs do controle e de seus ancestrais. As conferências no caminho não substituem esse isolamento. Uma troca exatamente entre a última conferência e o rename ainda pode mover outra entrada, mas o receptor não confirma a quarentena se a evidência divergir. As verificações usam metadados do sistema de arquivos e não impedem alterações por uma conta que já controle o estado privado.
+
 A restauração funcional já relatada da cópia Domínio não substitui a validação
 estrutural SQL Anywhere, ainda pendente de execução por responsável com o
 privilégio necessário. Os comandos abaixo operam sobre o SQLite do painel;

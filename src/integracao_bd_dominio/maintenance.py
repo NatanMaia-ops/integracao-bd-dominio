@@ -13,6 +13,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from uuid import uuid4
 
+from integracao_bd_dominio.incidents import pending_quarantines
 from integracao_bd_dominio.snapshots import (
     _sqlite_read_gid,
     apply_sqlite_permissions,
@@ -130,12 +131,15 @@ def _shared_snapshot_entry(path, layout):
     return info
 
 
-def _prune_shared_snapshots(layout, days, protected_id):
+def _prune_shared_snapshots(layout, days, protected_id, pending_names):
     """Retenção do inbox compartilhado; devolve (removidos, preservados)."""
     valid = []
     preserved = 0
     for path in layout.inbox.iterdir():
         if not SNAPSHOT_NAME.fullmatch(path.name):
+            continue
+        if path.name in pending_names:
+            preserved += 1
             continue
         info = _shared_snapshot_entry(path, layout)
         if info is None:
@@ -309,18 +313,20 @@ def restore_sqlite(
             temporary.unlink(missing_ok=True)
 
 
-def _eligible_files(directory, pattern, cutoff):
+def _eligible_files(directory, pattern, cutoff, excluded=()):
     for path in directory.iterdir():
-        if not pattern.fullmatch(path.name):
+        if path.name in excluded or not pattern.fullmatch(path.name):
             continue
         info = _regular_child(path, directory, pattern)
         if datetime.fromtimestamp(info.st_mtime, UTC) < cutoff:
             yield path
 
 
-def _prune_snapshots(directory, days, protected_id):
+def _prune_snapshots(directory, days, protected_id, pending_names=()):
     all_snapshots = [
-        path for path in directory.iterdir() if SNAPSHOT_NAME.fullmatch(path.name)
+        path
+        for path in directory.iterdir()
+        if SNAPSHOT_NAME.fullmatch(path.name) and path.name not in pending_names
     ]
     if not all_snapshots:
         return 0
@@ -329,7 +335,7 @@ def _prune_snapshots(directory, days, protected_id):
     newest = max(all_snapshots, key=lambda path: path.stat().st_mtime_ns)
     cutoff = datetime.now(UTC) - timedelta(days=days)
     removed = 0
-    for path in _eligible_files(directory, SNAPSHOT_NAME, cutoff):
+    for path in _eligible_files(directory, SNAPSHOT_NAME, cutoff, pending_names):
         if path == newest or SNAPSHOT_NAME.fullmatch(path.name)[1] == protected_id:
             continue
         path.unlink()
@@ -356,17 +362,20 @@ def prune_files(
     if layout.shared:
         owners.add(layout.file_uid)
     with exclusive_run(layout.control, "receiver"), exclusive_run(backups, "backup"):
+        pending = pending_quarantines(layout.control)
+        pending_names = {item["file_name"] for item in pending}
+        pending_destinations = {item["destination"] for item in pending}
         expired_backups = _backup_prune_candidates(backups, policy)
         current = load_snapshot(db)
         protected = current["snapshot_id"] if current else None
         if layout.shared:
             counts["snapshots"], counts["inspection"] = _prune_shared_snapshots(
-                layout, policy.snapshots_days, protected
+                layout, policy.snapshots_days, protected, pending_names
             )
         else:
             # Modo legado: verificação histórica e fail-closed inalterados.
             counts["snapshots"] = _prune_snapshots(
-                layout.inbox, policy.snapshots_days, protected
+                layout.inbox, policy.snapshots_days, protected, pending_names
             )
         quarantine = layout.control / ".quarantine"
         if quarantine.exists():
@@ -380,6 +389,9 @@ def prune_files(
             cutoff = datetime.now(UTC) - timedelta(days=policy.quarantine_days)
             for path in quarantine.iterdir():
                 if not QUARANTINE_NAME.fullmatch(path.name):
+                    continue
+                if path.name in pending_destinations:
+                    counts["inspection"] += 1
                     continue
                 info = _quarantine_child(path, quarantine, owners)
                 if info is None:

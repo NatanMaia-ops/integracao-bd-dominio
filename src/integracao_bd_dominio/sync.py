@@ -15,8 +15,8 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Protocol
-from uuid import uuid4
 
+from integracao_bd_dominio import incidents
 from integracao_bd_dominio.extractor import extract_snapshot, write_snapshot
 from integracao_bd_dominio.limits import data_limits
 from integracao_bd_dominio.snapshots import (
@@ -232,13 +232,12 @@ def _fingerprint(info):
     )
 
 
-def _read_received(path, layout):
+def _read_received(path, layout, before):
     """Lê uma única vez pelo descritor validado e devolve os dados validados.
 
     O remetente pode alterar o próprio arquivo; por isso a validação de esquema
     e a importação usam o mesmo buffer, e mudanças observadas são rejeitadas.
     """
-    before = os.lstat(path)
     layout.check_file(before)
     descriptor = os.open(path, _READ_FLAGS)
     try:
@@ -546,26 +545,116 @@ def run_daily_sender(
         return _publish_and_send(snapshot, transport, directory)
 
 
-def _quarantine(control, path):
-    info = os.lstat(path)
-    if not (stat.S_ISREG(info.st_mode) or stat.S_ISLNK(info.st_mode)):
-        raise NonRegularEntry("Entrada não regular requer inspeção manual")
+def _quarantine_directory(control):
     folder = control / ".quarantine"
-    if folder.is_symlink():
-        raise ValueError("Quarentena inválida")
     folder.mkdir(mode=0o700, exist_ok=True)
+    info = folder.lstat()
+    if incidents._is_link(info) or not stat.S_ISDIR(info.st_mode):
+        raise ValueError("Quarentena inválida")
+    if os.name != "nt" and (info.st_uid != os.getuid() or info.st_mode & 0o077):
+        raise ValueError("Permissões da quarentena inválidas")
+    return folder
+
+
+def _inbox_identity(inbox):
+    info = inbox.stat()
+    return f"{info.st_dev}:{info.st_ino}/"
+
+
+def _entry_identity(path, info):
+    return _inbox_identity(path.parent) + json.dumps(_fingerprint(info))
+
+
+def _rename_identity(info):
+    # O rename pode alterar ctime; os demais campos devem continuar iguais.
+    stable = _fingerprint(info) if os.name == "nt" else _fingerprint(info)[:-1]
+    return json.dumps((info.st_dev, stat.S_IFMT(info.st_mode), stable))
+
+
+def _flush_rename(*directories):
     if os.name != "nt":
-        info = folder.stat()
-        if info.st_uid != os.getuid() or info.st_mode & 0o077:
-            raise ValueError("Permissões da quarentena inválidas")
-    destination = folder / f"{path.name}.{uuid4().hex}.invalid"
-    try:
-        os.replace(path, destination)
-    except OSError as error:
-        if error.errno == errno.EXDEV:
-            # Ex.: ReadWritePaths separados no systemd; o arquivo permanece.
-            raise RuntimeError("Quarentena em outro ponto de montagem") from None
-        raise
+        for directory in directories:
+            descriptor = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                os.fsync(descriptor)
+            finally:
+                os.close(descriptor)
+
+
+def _quarantine(control, path, incident):
+    """Move ou confirma somente a entrada vinculada à intenção persistida."""
+    expected = f"{path.name}.{incident['event_id'].replace('-', '')}.invalid"
+    if (
+        incident["destination"] != expected
+        or not re.fullmatch(r"[0-9a-f]{32}", incident["event_id"].replace("-", ""))
+        or not (incident["entry_identity"] or "").startswith(
+            _inbox_identity(path.parent)
+        )
+    ):
+        return False
+    folder = _quarantine_directory(control)
+    destination = folder / expected
+    source = incidents._entry(path)
+    target = incidents._entry(destination)
+    if target is None and source is not None:
+        if (
+            not (stat.S_ISREG(source.st_mode) or stat.S_ISLNK(source.st_mode))
+            or _entry_identity(path, source) != incident["entry_identity"]
+        ):
+            return False
+        try:
+            os.replace(path, destination)
+        except FileNotFoundError:
+            return False
+        except OSError as error:
+            if error.errno == errno.EXDEV:
+                raise RuntimeError("Quarentena em outro ponto de montagem") from None
+            raise
+        target = incidents._entry(destination)
+        source = incidents._entry(path)
+    if (
+        source is not None
+        or target is None
+        or not target.st_ino
+        or _rename_identity(target) != incident["rename_identity"]
+    ):
+        return False
+    _flush_rename(path.parent, folder, control)
+    after = incidents._entry(destination)
+    if (
+        incidents._entry(path) is not None
+        or after is None
+        or _fingerprint(after) != _fingerprint(target)
+    ):
+        return False
+    incidents.confirm_quarantine(
+        control, event_id=incident["event_id"], rename_identity=_rename_identity(after)
+    )
+    return True
+
+
+def _record_inspection(path, layout, info):
+    incidents.record_incident(
+        layout.control,
+        event_type="inspection_required",
+        file_name=path.name,
+        reason_code="unsafe_entry",
+        entry_identity=_entry_identity(path, info),
+    )
+
+
+def _recover_quarantines(layout, counters):
+    blocked = set()
+    for incident in incidents.pending_quarantines(layout.control):
+        name = incident["file_name"]
+        if not incidents.is_snapshot_name(name):
+            raise ValueError("Nome de snapshot inválido no histórico")
+        if _quarantine(layout.control, layout.inbox / name, incident):
+            counters["rejected"] += 1
+        else:
+            blocked.add(name)
+            counters["inspection"] += 1
+    return blocked
 
 
 _REJECTABLE = (ValueError, OSError, UnicodeError, RecursionError)
@@ -573,19 +662,43 @@ _REJECTABLE = (ValueError, OSError, UnicodeError, RecursionError)
 
 def _received_or_reject(path, layout, counters):
     """Retorna dados validados, ou contabiliza a rejeição de forma controlada."""
+    before = incidents._entry(path)
+    if before is None:
+        return None
     try:
-        return _read_received(path, layout)
+        return _read_received(path, layout, before)
     except FileNotFoundError:
         return None  # Removido pelo remetente entre a listagem e a leitura.
     except NonRegularEntry:
+        info = incidents._entry(path)
+        if info is not None:
+            _record_inspection(path, layout, info)
         counters["inspection"] += 1  # Não é movido nem apagado automaticamente.
         return None
     except _REJECTABLE:
-        try:
-            _quarantine(layout.control, path)
-        except FileNotFoundError:
+        info = incidents._entry(path)
+        if info is None:
             return None
-        counters["rejected"] += 1
+        if (
+            not os.path.samestat(before, info)
+            or stat.S_IFMT(before.st_mode) != stat.S_IFMT(info.st_mode)
+            or not (stat.S_ISREG(info.st_mode) or stat.S_ISLNK(info.st_mode))
+        ):
+            _record_inspection(path, layout, info)
+            counters["inspection"] += 1
+            return None
+        event_id = incidents.record_incident(
+            layout.control,
+            event_type="rejected",
+            file_name=path.name,
+            reason_code="invalid_snapshot",
+            entry_identity=_entry_identity(path, info),
+            rename_identity=_rename_identity(info),
+        )
+        confirmed = _quarantine(
+            layout.control, path, incidents.quarantine_plan(layout.control, event_id)
+        )
+        counters["rejected" if confirmed else "inspection"] += 1
         return None
 
 
@@ -597,8 +710,15 @@ def import_inbox(inbox_directory, database):
         imported = 0
         counters = {"rejected": 0, "inspection": 0}
         try:
+            blocked = _recover_quarantines(layout, counters)
             candidates = []
             for path in sorted(layout.inbox.glob("*.snapshot.json")):
+                if path.name in blocked:
+                    continue
+                if not incidents.is_snapshot_name(path.name):
+                    # Não persistir nomes livres enviados por terceiros.
+                    counters["inspection"] += 1
+                    continue
                 data = _received_or_reject(path, layout, counters)
                 if data is not None:
                     generated = datetime.fromisoformat(data["generated_at"])
