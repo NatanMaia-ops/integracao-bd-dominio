@@ -1,6 +1,7 @@
 """Orquestração local de envio e importação, sem abrir conexões por si só."""
 
 import argparse
+import errno
 import json
 import os
 import re
@@ -10,6 +11,7 @@ import stat
 import subprocess
 import tempfile
 from contextlib import contextmanager
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Protocol
@@ -18,11 +20,13 @@ from uuid import uuid4
 from integracao_bd_dominio.extractor import extract_snapshot, write_snapshot
 from integracao_bd_dominio.limits import data_limits
 from integracao_bd_dominio.snapshots import (
+    _sqlite_read_gid,
     database_path,
     import_snapshot,
     load_snapshot,
     read_snapshot_file,
     timestamp_is_future,
+    validate_snapshot,
 )
 
 
@@ -50,28 +54,221 @@ def _expected_inbox_uid():
     return uid
 
 
-def _trusted_inbox(directory):
+def _configured_id(name):
+    """Lê UID/GID decimal positivo; ausência significa configuração desativada."""
+    value = os.environ.get(name)
+    if value is None:
+        return None
+    if len(value) > 10 or not value.isascii() or not value.isdecimal():
+        raise ValueError(f"{name} deve ser um identificador decimal positivo")
+    number = int(value)
+    if not 0 < number < 2**32 - 1:
+        raise ValueError(f"{name} fora do intervalo permitido")
+    return number
+
+
+# Inbox compartilhado: dono importador, grupo da conta SFTP, setgid + sticky,
+# grupo com escrita/travessia (leitura opcional) e nenhum acesso para outros.
+_SHARED_INBOX_MODES = frozenset({0o3770, 0o3730})
+# Arquivo recebido: sem execução, setuid/setgid/sticky, escrita de grupo ou outros.
+_SHARED_FILE_FORBIDDEN = 0o7137
+
+
+class NonRegularEntry(ValueError):
+    """Entrada que não pode ser movida com segurança e exige inspeção manual."""
+
+
+@dataclass(frozen=True)
+class ReceiverLayout:
+    """Locais e identidades validados para uma execução do receptor."""
+
+    inbox: Path
+    control: Path
+    file_uid: int | None
+    shared_gid: int | None = None
+
+    @property
+    def shared(self):
+        return self.shared_gid is not None
+
+    def check_file(self, info):
+        """Valida metadados do arquivo efetivamente aberto (ou do lstat prévio)."""
+        if stat.S_ISLNK(info.st_mode):
+            raise ValueError("Link simbólico no diretório de entrada")
+        if not stat.S_ISREG(info.st_mode):
+            raise NonRegularEntry("Arquivo de entrada não é regular")
+        if os.name == "nt":
+            return
+        if info.st_uid != self.file_uid or info.st_nlink != 1:
+            raise ValueError("Proprietário ou permissões do snapshot inválidos")
+        if self.shared:
+            if (
+                info.st_gid != self.shared_gid
+                or info.st_mode & _SHARED_FILE_FORBIDDEN
+                or not info.st_mode & stat.S_IRGRP
+            ):
+                raise ValueError("Proprietário ou permissões do snapshot inválidos")
+        elif info.st_mode & 0o027:
+            raise ValueError("Proprietário ou permissões do snapshot inválidos")
+
+
+def _state_directory(value, inbox):
+    raw = Path(value).expanduser()
+    if raw.is_symlink():
+        raise ValueError("Diretório de controle não pode ser link simbólico")
+    control = _private_directory(raw)
+    if control == inbox or inbox in control.parents or control in inbox.parents:
+        raise ValueError("Diretório de controle deve ser separado do inbox")
+    if os.name != "nt":
+        info = control.stat()
+        if info.st_uid != os.getuid() or info.st_mode & 0o077:
+            raise ValueError("Proprietário ou permissões do diretório de controle")
+        if info.st_dev != inbox.stat().st_dev:
+            # A quarentena usa rename atômico; cópia de conteúdo não confiável
+            # entre sistemas de arquivos não é feita.
+            raise ValueError(
+                "Controle e inbox devem estar no mesmo sistema de arquivos"
+            )
+    return control
+
+
+def _check_shared_identities(sender_uid, shared_gid):
+    import grp
+    import pwd
+
+    importer = os.getuid()
+    if os.environ.get("IBD_INBOX_OWNER_UID") is not None and (
+        _expected_inbox_uid() != importer
+    ):
+        raise ValueError("No inbox compartilhado, o diretório pertence ao importador")
+    if sender_uid == importer:
+        raise ValueError("IBD_INBOX_SENDER_UID deve diferir do importador")
+    try:
+        pwd.getpwuid(sender_uid)
+    except KeyError as error:
+        raise ValueError("IBD_INBOX_SENDER_UID não identifica um usuário") from error
+    try:
+        grp.getgrgid(shared_gid)
+    except KeyError as error:
+        raise ValueError("IBD_INBOX_SHARED_GID não identifica um grupo") from error
+    if shared_gid == os.getegid():
+        raise ValueError("IBD_INBOX_SHARED_GID deve ser um grupo dedicado")
+    if shared_gid not in os.getgroups():
+        raise ValueError("Importador não pertence ao grupo compartilhado")
+    if shared_gid == _sqlite_read_gid():
+        raise ValueError("Grupo do inbox não pode ser o grupo de leitura do SQLite")
+
+
+def receiver_layout(directory):
+    """Valida inbox, identidades e local dos controles antes de qualquer escrita."""
+    sender_uid = _configured_id("IBD_INBOX_SENDER_UID")
+    shared_gid = _configured_id("IBD_INBOX_SHARED_GID")
+    state_value = os.environ.get("IBD_RECEIVER_STATE_DIR")
+    if (sender_uid is None) != (shared_gid is None):
+        raise ValueError(
+            "IBD_INBOX_SENDER_UID e IBD_INBOX_SHARED_GID devem ser configurados juntos"
+        )
     raw = Path(directory).expanduser()
     if raw.is_symlink():
         raise ValueError("Diretório de entrada não pode ser link simbólico")
     inbox = _private_directory(raw)
-    if os.name != "nt":
+    if shared_gid is None:
+        file_uid = None
+        if os.name != "nt":
+            file_uid = _expected_inbox_uid()
+            info = inbox.stat()
+            if info.st_uid != file_uid or info.st_mode & 0o027:
+                raise ValueError("Proprietário ou permissões do inbox inválidos")
+    else:
+        if os.name == "nt":
+            raise ValueError("Inbox compartilhado exige permissões POSIX")
+        if state_value is None:
+            raise ValueError("Inbox compartilhado exige IBD_RECEIVER_STATE_DIR")
+        _check_shared_identities(sender_uid, shared_gid)
         info = inbox.stat()
-        if info.st_uid != _expected_inbox_uid() or info.st_mode & 0o027:
-            raise ValueError("Proprietário ou permissões do inbox inválidos")
-    return inbox
+        if (
+            info.st_uid != os.getuid()
+            or info.st_gid != shared_gid
+            or stat.S_IMODE(info.st_mode) not in _SHARED_INBOX_MODES
+        ):
+            raise ValueError("Proprietário ou permissões do inbox compartilhado")
+        file_uid = sender_uid
+    if state_value is None:
+        control = inbox
+    else:
+        control = _state_directory(state_value, inbox)
+        legacy_lock = inbox / ".receiver.lock"
+        try:
+            legacy = legacy_lock.lstat()
+        except FileNotFoundError:
+            legacy = None
+        if legacy is not None and (os.name == "nt" or legacy.st_uid == os.getuid()):
+            # Uma versão anterior pode estar em execução com o lock no inbox.
+            raise RuntimeError("Lock legado do receptor presente no inbox")
+    return ReceiverLayout(inbox, control, file_uid, shared_gid)
 
 
-def _trusted_file(path, owner_uid):
-    if path.is_symlink():
-        raise ValueError("Link simbólico no diretório de entrada")
-    info = path.stat()
-    if not stat.S_ISREG(info.st_mode):
-        raise ValueError("Arquivo de entrada não é regular")
-    if os.name != "nt" and (
-        info.st_uid != owner_uid or info.st_mode & 0o027 or info.st_nlink != 1
-    ):
-        raise ValueError("Proprietário ou permissões do snapshot inválidos")
+_READ_FLAGS = (
+    os.O_RDONLY
+    | getattr(os, "O_NOFOLLOW", 0)
+    | getattr(os, "O_NONBLOCK", 0)  # FIFO não bloqueia a abertura.
+    | getattr(os, "O_NOCTTY", 0)
+    | getattr(os, "O_CLOEXEC", 0)
+    | getattr(os, "O_BINARY", 0)
+)
+
+
+def _fingerprint(info):
+    identity = (info.st_ino, info.st_size, info.st_mtime_ns)
+    if os.name == "nt":
+        return identity
+    return identity + (
+        info.st_dev,
+        info.st_mode,
+        info.st_uid,
+        info.st_gid,
+        info.st_nlink,
+        info.st_ctime_ns,
+    )
+
+
+def _read_received(path, layout):
+    """Lê uma única vez pelo descritor validado e devolve os dados validados.
+
+    O remetente pode alterar o próprio arquivo; por isso a validação de esquema
+    e a importação usam o mesmo buffer, e mudanças observadas são rejeitadas.
+    """
+    before = os.lstat(path)
+    layout.check_file(before)
+    descriptor = os.open(path, _READ_FLAGS)
+    try:
+        opened = os.fstat(descriptor)
+        layout.check_file(opened)
+        if _fingerprint(opened) != _fingerprint(before):
+            raise ValueError("Snapshot substituído durante a abertura")
+        limit = data_limits().snapshot_bytes
+        if opened.st_size > limit:
+            raise ValueError("Tamanho do snapshot excedido")
+        chunks = []
+        remaining = limit + 1
+        while remaining > 0:
+            chunk = os.read(descriptor, min(remaining, 1024 * 1024))
+            if not chunk:
+                break
+            chunks.append(chunk)
+            remaining -= len(chunk)
+        after = os.fstat(descriptor)
+    finally:
+        os.close(descriptor)
+    content = b"".join(chunks)
+    if len(content) > limit:
+        raise ValueError("Tamanho do snapshot excedido")
+    if len(content) != opened.st_size or _fingerprint(after) != _fingerprint(opened):
+        raise ValueError("Snapshot alterado durante a leitura")
+    data = validate_snapshot(json.loads(content))
+    if path.name != f"{data['snapshot_id']}.snapshot.json":
+        raise ValueError("Nome do snapshot inconsistente")
+    return data
 
 
 def _process_running(pid):
@@ -140,7 +337,9 @@ def exclusive_run(directory, name):
         path.unlink(missing_ok=True)
 
 
-def _status(directory, name, result, snapshot_id=None, rejected_files=0):
+def _status(
+    directory, name, result, snapshot_id=None, rejected_files=0, inspection_required=0
+):
     folder = _private_directory(directory)
     data = {
         "process": name,
@@ -148,6 +347,7 @@ def _status(directory, name, result, snapshot_id=None, rejected_files=0):
         "at": datetime.now(UTC).isoformat(),
         "snapshot_id": snapshot_id,
         "rejected_files": rejected_files,
+        "inspection_required": inspection_required,
     }
     temporary = None
     try:
@@ -346,10 +546,11 @@ def run_daily_sender(
         return _publish_and_send(snapshot, transport, directory)
 
 
-def _quarantine(inbox, path):
-    if not path.is_file() and not path.is_symlink():
-        raise ValueError("Entrada não regular requer inspeção manual")
-    folder = inbox / ".quarantine"
+def _quarantine(control, path):
+    info = os.lstat(path)
+    if not (stat.S_ISREG(info.st_mode) or stat.S_ISLNK(info.st_mode)):
+        raise NonRegularEntry("Entrada não regular requer inspeção manual")
+    folder = control / ".quarantine"
     if folder.is_symlink():
         raise ValueError("Quarentena inválida")
     folder.mkdir(mode=0o700, exist_ok=True)
@@ -358,34 +559,55 @@ def _quarantine(inbox, path):
         if info.st_uid != os.getuid() or info.st_mode & 0o077:
             raise ValueError("Permissões da quarentena inválidas")
     destination = folder / f"{path.name}.{uuid4().hex}.invalid"
-    os.replace(path, destination)
+    try:
+        os.replace(path, destination)
+    except OSError as error:
+        if error.errno == errno.EXDEV:
+            # Ex.: ReadWritePaths separados no systemd; o arquivo permanece.
+            raise RuntimeError("Quarentena em outro ponto de montagem") from None
+        raise
+
+
+_REJECTABLE = (ValueError, OSError, UnicodeError, RecursionError)
+
+
+def _received_or_reject(path, layout, counters):
+    """Retorna dados validados, ou contabiliza a rejeição de forma controlada."""
+    try:
+        return _read_received(path, layout)
+    except FileNotFoundError:
+        return None  # Removido pelo remetente entre a listagem e a leitura.
+    except NonRegularEntry:
+        counters["inspection"] += 1  # Não é movido nem apagado automaticamente.
+        return None
+    except _REJECTABLE:
+        try:
+            _quarantine(layout.control, path)
+        except FileNotFoundError:
+            return None
+        counters["rejected"] += 1
+        return None
 
 
 def import_inbox(inbox_directory, database):
     """Importa arquivos publicados; o SQLite preserva o último conjunto válido."""
-    inbox = _trusted_inbox(inbox_directory)
+    layout = receiver_layout(inbox_directory)
     db = database_path(database)
-    with exclusive_run(inbox, "receiver"):
+    with exclusive_run(layout.control, "receiver"):
         imported = 0
-        rejected = 0
+        counters = {"rejected": 0, "inspection": 0}
         try:
             candidates = []
-            for path in inbox.glob("*.snapshot.json"):
-                try:
-                    _trusted_file(
-                        path, _expected_inbox_uid() if os.name != "nt" else None
-                    )
-                    data = read_snapshot_file(path)
-                    if path.name != f"{data['snapshot_id']}.snapshot.json":
-                        raise ValueError("Nome do snapshot inconsistente")
-                except (ValueError, OSError, UnicodeError, RecursionError):
-                    _quarantine(inbox, path)
-                    rejected += 1
-                    continue
-                candidates.append((datetime.fromisoformat(data["generated_at"]), path))
+            for path in sorted(layout.inbox.glob("*.snapshot.json")):
+                data = _received_or_reject(path, layout, counters)
+                if data is not None:
+                    generated = datetime.fromisoformat(data["generated_at"])
+                    candidates.append((generated, path))
             for _, path in sorted(candidates):
-                _trusted_file(path, _expected_inbox_uid() if os.name != "nt" else None)
-                data = read_snapshot_file(path)
+                # Nova leitura completa: o arquivo pode ter mudado desde a ordenação.
+                data = _received_or_reject(path, layout, counters)
+                if data is None:
+                    continue
                 current = load_snapshot(db)
                 if (
                     current is not None
@@ -405,19 +627,21 @@ def import_inbox(inbox_directory, database):
                 if import_snapshot(db, data):
                     imported += 1
         except Exception:
-            _status(inbox, "receiver", "failed")
+            _status(layout.control, "receiver", "failed")
             raise
         current = load_snapshot(db)
+        problems = counters["rejected"] + counters["inspection"]
         _status(
-            inbox,
+            layout.control,
             "receiver",
             "imported_with_rejections"
-            if imported and rejected
+            if imported and problems
             else (
-                "imported" if imported else ("rejected" if rejected else "unchanged")
+                "imported" if imported else ("rejected" if problems else "unchanged")
             ),
             current["snapshot_id"] if current else None,
-            rejected_files=rejected,
+            rejected_files=counters["rejected"],
+            inspection_required=counters["inspection"],
         )
         return imported
 

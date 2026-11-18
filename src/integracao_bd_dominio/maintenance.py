@@ -19,7 +19,11 @@ from integracao_bd_dominio.snapshots import (
     database_path,
     load_snapshot,
 )
-from integracao_bd_dominio.sync import _private_directory, _trusted_inbox, exclusive_run
+from integracao_bd_dominio.sync import (
+    _private_directory,
+    exclusive_run,
+    receiver_layout,
+)
 
 BACKUP_NAME = re.compile(r"panel-\d{8}T\d{6}Z-[0-9a-f-]{36}\.sqlite3")
 SNAPSHOT_NAME = re.compile(r"([0-9a-f-]{36})\.snapshot\.json")
@@ -77,6 +81,95 @@ def _regular_child(path, directory, pattern):
     if os.name != "nt" and (info.st_uid != os.getuid() or info.st_mode & 0o077):
         raise ValueError("Permissões do arquivo inválidas")
     return info
+
+
+def _quarantine_child(path, directory, owners):
+    """Entrada da quarentena privada: o unlink remove só o nome, sem seguir links.
+
+    Retorna None para entrada não regular (ex.: diretório trocado pelo remetente
+    durante a quarentena), que é preservada para inspeção manual.
+    """
+    if path.parent != directory or not QUARANTINE_NAME.fullmatch(path.name):
+        raise ValueError("Arquivo fora do diretório autorizado")
+    info = path.lstat()
+    if os.name != "nt" and info.st_uid not in owners:
+        raise ValueError("Proprietário do arquivo em quarentena inválido")
+    if not (stat.S_ISREG(info.st_mode) or stat.S_ISLNK(info.st_mode)):
+        return None
+    return info
+
+
+def _entry_identity(info):
+    return (
+        info.st_dev,
+        info.st_ino,
+        info.st_mode,
+        info.st_uid,
+        info.st_nlink,
+        info.st_size,
+        info.st_mtime_ns,
+    )
+
+
+def _shared_snapshot_entry(path, layout):
+    """Valida entrada do inbox compartilhado.
+
+    Retorna None quando a entrada é inválida mas pertence ao UID remetente: só
+    essa conta consegue criá-la, então é preservada para inspeção em vez de
+    bloquear a retenção. Anomalias de qualquer outro dono continuam fatais.
+    """
+    if path.parent != layout.inbox or not SNAPSHOT_NAME.fullmatch(path.name):
+        raise ValueError("Arquivo fora do diretório autorizado")
+    info = path.lstat()
+    try:
+        layout.check_file(info)
+    except ValueError:
+        if info.st_uid == layout.file_uid:
+            return None
+        raise
+    return info
+
+
+def _prune_shared_snapshots(layout, days, protected_id):
+    """Retenção do inbox compartilhado; devolve (removidos, preservados)."""
+    valid = []
+    preserved = 0
+    for path in layout.inbox.iterdir():
+        if not SNAPSHOT_NAME.fullmatch(path.name):
+            continue
+        info = _shared_snapshot_entry(path, layout)
+        if info is None:
+            preserved += 1
+        else:
+            valid.append((path, info))
+    if not valid:
+        return 0, preserved
+    newest = max(valid, key=lambda entry: entry[1].st_mtime_ns)[0]
+    cutoff = datetime.now(UTC) - timedelta(days=days)
+    removed = 0
+    for path, info in valid:
+        if path == newest or SNAPSHOT_NAME.fullmatch(path.name)[1] == protected_id:
+            continue
+        if datetime.fromtimestamp(info.st_mtime, UTC) >= cutoff:
+            continue
+        # O remetente pode trocar o próprio arquivo após a seleção: só remove a
+        # mesma entrada validada; qualquer troca é preservada, nunca apagada.
+        try:
+            current = path.lstat()
+        except FileNotFoundError:
+            continue
+        if _entry_identity(current) != _entry_identity(info):
+            preserved += 1
+            continue
+        try:
+            path.unlink()
+        except FileNotFoundError:
+            continue
+        except IsADirectoryError:
+            preserved += 1  # Trocado por diretório entre o lstat e o unlink.
+            continue
+        removed += 1
+    return removed, preserved
 
 
 def _check_sqlite(path):
@@ -195,7 +288,7 @@ def restore_sqlite(
     if not offline_confirmed:
         raise ValueError("Restauração exige confirmação de serviços parados")
     directory = _backup_directory(backup_directory)
-    inbox = _trusted_inbox(inbox_directory)
+    layout = receiver_layout(inbox_directory)
     backup = Path(backup_file).expanduser()
     if not backup.is_absolute() or backup.parent.resolve() != directory:
         raise ValueError("Backup fora do diretório autorizado")
@@ -204,7 +297,7 @@ def restore_sqlite(
     read_gid = _sqlite_read_gid()
     if not db.parent.is_dir():
         raise ValueError("Diretório do SQLite inexistente")
-    with exclusive_run(inbox, "receiver"), exclusive_run(directory, "backup"):
+    with exclusive_run(layout.control, "receiver"), exclusive_run(directory, "backup"):
         _check_sqlite(backup)
         temporary = _copy_sqlite(backup, db.parent)
         try:
@@ -249,16 +342,33 @@ def prune_files(
 ):
     """Remove somente arquivos antigos e nomeados pelo projeto, sob seus locks."""
     policy = policy or RetentionPolicy.from_env()
-    inbox = _trusted_inbox(inbox_directory)
+    layout = receiver_layout(inbox_directory)
     backups = _backup_directory(backup_directory)
     db = database_path(database)
-    counts = {"snapshots": 0, "quarantine": 0, "backups": 0, "sender": 0}
-    with exclusive_run(inbox, "receiver"), exclusive_run(backups, "backup"):
+    counts = {
+        "snapshots": 0,
+        "quarantine": 0,
+        "backups": 0,
+        "sender": 0,
+        "inspection": 0,  # Entradas preservadas para inspeção manual (só contagem).
+    }
+    owners = {os.getuid()} if os.name != "nt" else set()
+    if layout.shared:
+        owners.add(layout.file_uid)
+    with exclusive_run(layout.control, "receiver"), exclusive_run(backups, "backup"):
         expired_backups = _backup_prune_candidates(backups, policy)
         current = load_snapshot(db)
         protected = current["snapshot_id"] if current else None
-        counts["snapshots"] = _prune_snapshots(inbox, policy.snapshots_days, protected)
-        quarantine = inbox / ".quarantine"
+        if layout.shared:
+            counts["snapshots"], counts["inspection"] = _prune_shared_snapshots(
+                layout, policy.snapshots_days, protected
+            )
+        else:
+            # Modo legado: verificação histórica e fail-closed inalterados.
+            counts["snapshots"] = _prune_snapshots(
+                layout.inbox, policy.snapshots_days, protected
+            )
+        quarantine = layout.control / ".quarantine"
         if quarantine.exists():
             if quarantine.is_symlink() or not quarantine.is_dir():
                 raise ValueError("Quarentena inválida")
@@ -268,9 +378,16 @@ def prune_files(
             ):
                 raise ValueError("Permissões da quarentena inválidas")
             cutoff = datetime.now(UTC) - timedelta(days=policy.quarantine_days)
-            for path in _eligible_files(quarantine, QUARANTINE_NAME, cutoff):
-                path.unlink()
-                counts["quarantine"] += 1
+            for path in quarantine.iterdir():
+                if not QUARANTINE_NAME.fullmatch(path.name):
+                    continue
+                info = _quarantine_child(path, quarantine, owners)
+                if info is None:
+                    counts["inspection"] += 1
+                    continue
+                if datetime.fromtimestamp(info.st_mtime, UTC) < cutoff:
+                    path.unlink()
+                    counts["quarantine"] += 1
         for path, checked_info in expired_backups:
             current_info = _regular_child(path, backups, BACKUP_NAME)
             if _backup_identity(current_info) != _backup_identity(checked_info):
