@@ -27,11 +27,11 @@ mantém os filtros visíveis. Não faça fallback para demo em caso de falha do 
 ## Fluxo e comandos
 
 1. No Windows, `python -B -m integracao_bd_dominio.sender` lê a configuração, abre uma conexão ODBC, solicita e comprova isolamento `snapshot` nessa conexão, extrai e valida o JSON v1, fecha a conexão, publica o arquivo local e o envia por SFTP. O sender não habilita SNAPSHOT no banco; indisponibilidade ou isolamento não comprovado interrompem o fluxo sem fallback. O retorno sem erro significa envio concluído ou carga do mesmo dia já enviada.
-2. Na VPS, `python -B -m integracao_bd_dominio.sync --inbox /srv/ibd/inbox --database /var/lib/ibd/panel.sqlite3` importa arquivos publicados. A importação é transacional; arquivos inválidos seguem para quarentena. O painel lê a última importação válida.
+2. Na VPS, `python -B -m integracao_bd_dominio.sync --inbox /srv/ibd/sftp/inbox --database /var/lib/ibd/panel.sqlite3` importa arquivos publicados. A importação é transacional; arquivos inválidos seguem para quarentena. O painel lê a última importação válida. A configuração de identidades separadas está em [Permissões da recepção SFTP](#permissões-da-recepção-sftp).
 3. `python -B -m integracao_bd_dominio.maintenance backup --database /var/lib/ibd/panel.sqlite3 --backup-dir /var/backups/ibd` cria um backup SQLite consistente e validado.
-4. `python -B -m integracao_bd_dominio.maintenance prune --inbox /srv/ibd/inbox --database /var/lib/ibd/panel.sqlite3 --backup-dir /var/backups/ibd` aplica a retenção. No Windows, use também `--sender-dir` com os caminhos apropriados para reter arquivos locais.
+4. `python -B -m integracao_bd_dominio.maintenance prune --inbox /srv/ibd/sftp/inbox --database /var/lib/ibd/panel.sqlite3 --backup-dir /var/backups/ibd` aplica a retenção. No Windows, use também `--sender-dir` com os caminhos apropriados para reter arquivos locais.
 
-Use o interpretador da `.venv` e caminhos absolutos. Nunca passe credenciais em argumentos. Os diretórios precisam existir antes da execução, fora do repositório. O sender registra apenas status, horário e UUID em `sender.status.json`; o importador faz o mesmo em `receiver.status.json`. Configure monitoramento para status de falha, ausência de nova importação e idade dos dados no painel.
+Use o interpretador da `.venv` e caminhos absolutos. Nunca passe credenciais em argumentos. Os diretórios precisam existir antes da execução, fora do repositório. O sender registra apenas status, horário e UUID em `sender.status.json`; o importador faz o mesmo em `receiver.status.json` (no diretório de controle; inclui `rejected_files` e `inspection_required`). Configure monitoramento para status de falha, ausência de nova importação e idade dos dados no painel.
 
 ## Configuração do Windows
 
@@ -98,10 +98,14 @@ User=ibd-import
 Group=ibd-import
 UMask=0077
 WorkingDirectory=/opt/ibd/app
-ExecStart=/opt/ibd/app/.venv/bin/python -B -m integracao_bd_dominio.sync --inbox /srv/ibd/inbox --database /var/lib/ibd/panel.sqlite3
+Environment=IBD_INBOX_SENDER_UID=10003 IBD_INBOX_SHARED_GID=10003
+Environment=IBD_RECEIVER_STATE_DIR=/srv/ibd/receiver IBD_SQLITE_READ_GID=10001
+ExecStart=/opt/ibd/app/.venv/bin/python -B -m integracao_bd_dominio.sync --inbox /srv/ibd/sftp/inbox --database /var/lib/ibd/panel.sqlite3
 NoNewPrivileges=true
 ProtectSystem=strict
-ReadWritePaths=/srv/ibd/inbox /var/lib/ibd
+# Um único caminho para inbox e controle: a quarentena usa rename e falha
+# (com segurança) entre bind mounts distintos.
+ReadWritePaths=/srv/ibd /var/lib/ibd
 
 # /etc/systemd/system/ibd-import.timer
 [Unit]
@@ -127,11 +131,13 @@ User=ibd-import
 Group=ibd-import
 UMask=0077
 WorkingDirectory=/opt/ibd/app
+Environment=IBD_INBOX_SENDER_UID=10003 IBD_INBOX_SHARED_GID=10003
+Environment=IBD_RECEIVER_STATE_DIR=/srv/ibd/receiver
 ExecStart=/opt/ibd/app/.venv/bin/python -B -m integracao_bd_dominio.maintenance backup --database /var/lib/ibd/panel.sqlite3 --backup-dir /var/backups/ibd
-ExecStart=/opt/ibd/app/.venv/bin/python -B -m integracao_bd_dominio.maintenance prune --inbox /srv/ibd/inbox --database /var/lib/ibd/panel.sqlite3 --backup-dir /var/backups/ibd
+ExecStart=/opt/ibd/app/.venv/bin/python -B -m integracao_bd_dominio.maintenance prune --inbox /srv/ibd/sftp/inbox --database /var/lib/ibd/panel.sqlite3 --backup-dir /var/backups/ibd
 NoNewPrivileges=true
 ProtectSystem=strict
-ReadWritePaths=/srv/ibd/inbox /var/lib/ibd /var/backups/ibd
+ReadWritePaths=/srv/ibd /var/lib/ibd /var/backups/ibd
 ```
 
 `systemd` executa os dois `ExecStart` na ordem em `Type=oneshot` e não executa a retenção se o backup falhar. Programe timer semelhante ao de importação, em horário posterior, sem sobreposição operacional.
@@ -148,18 +154,78 @@ Padrões configuráveis: snapshots recebidos 30 dias (`IBD_RETENTION_SNAPSHOT_DA
 Restauração exige parada do painel, importador, timer e processos que possam abrir SQLite. Confirme os caminhos e execute:
 
 ```text
-python -B -m integracao_bd_dominio.maintenance restore --backup-file /var/backups/ibd/panel-AAAA.sqlite3 --database /var/lib/ibd/panel.sqlite3 --backup-dir /var/backups/ibd --inbox /srv/ibd/inbox --offline-confirmed
+python -B -m integracao_bd_dominio.maintenance restore --backup-file /var/backups/ibd/panel-AAAA.sqlite3 --database /var/lib/ibd/panel.sqlite3 --backup-dir /var/backups/ibd --inbox /srv/ibd/sftp/inbox --offline-confirmed
 ```
 
-Use o nome real gerado pelo comando de backup (o exemplo acima é ilustrativo). A restauração valida o backup com `PRAGMA integrity_check`, cria cópia prévia do SQLite atual e faz substituição atômica. Se a cópia prévia falhar, não substitui o banco. Verifique o UUID, a última importação e as páginas do painel antes de reiniciar. Restaurar uma versão antiga pode exigir reimportar um snapshot mais recente ainda presente no inbox. Não use a restauração com serviço web ativo; o marcador `--offline-confirmed` é uma confirmação operacional, não detecta todos os leitores.
+Use o nome real gerado pelo comando de backup (o exemplo acima é ilustrativo). Execute com as mesmas variáveis `IBD_INBOX_*`, `IBD_RECEIVER_STATE_DIR` e `IBD_SQLITE_READ_GID` do importador: o lock do receptor fica no diretório de controle. A restauração valida o backup com `PRAGMA integrity_check`, cria cópia prévia do SQLite atual e faz substituição atômica. Se a cópia prévia falhar, não substitui o banco. Verifique o UUID, a última importação e as páginas do painel antes de reiniciar. Restaurar uma versão antiga pode exigir reimportar um snapshot mais recente ainda presente no inbox. Não use a restauração com serviço web ativo; o marcador `--offline-confirmed` é uma confirmação operacional, não detecta todos os leitores.
 
 ## Permissões e proveniência pendentes de verificação na VPS
 
-- Conta SFTP dedicada: chave restrita, destino fixo, sem shell quando viável; grava apenas no inbox. Verifique proprietário, modo e ausência de links simbólicos no inbox e arquivos recebidos. O importador precisa ter acesso aos arquivos; ajuste grupo/ACL de modo restrito e configure `IBD_INBOX_OWNER_UID` conforme o proprietário real. Teste publicação atômica `.part` → `.snapshot.json` no mesmo filesystem.
-- Conta importadora: lê inbox e quarentena; escreve SQLite, quarentena, status e backups. Os diretórios privados devem ser protegidos contra outras contas. Verifique a topologia de permissões com a conta real; o código faz verificações POSIX parciais, e ACLs Windows exigem inspeção externa.
+- Conta SFTP dedicada: chave restrita, destino fixo, sem shell; grava apenas no inbox. Não execute o importador sob essa conta. A matriz e as verificações estão em [Permissões da recepção SFTP](#permissões-da-recepção-sftp).
+- Conta importadora: lê o inbox via grupo compartilhado; escreve SQLite, controle (lock, status, quarentena) e backups. Os diretórios privados devem ser protegidos contra outras contas. Verifique a topologia de permissões com a conta real; o código faz verificações POSIX parciais, e ACLs Windows exigem inspeção externa.
 - Conta web: acesso de leitura somente ao SQLite e seus diretórios; **sem acesso de escrita ao inbox, quarentena, backup, chave SSH ou `known_hosts`**. Teste a leitura SQLite nessa configuração antes do deploy, inclusive necessidade de arquivos auxiliares e permissões do diretório. A aplicação não possui endpoint de importação.
 - SQLite no POSIX: sem `IBD_SQLITE_READ_GID`, o arquivo permanece `0600`. Para identidades separadas, configure **somente no importador e na CLI de restauração** `IBD_SQLITE_READ_GID=10001` após criar e validar esse grupo no sistema. A política exige GID decimal positivo existente, atribui o grupo ao arquivo e usa `0640`; a conta web precisa pertencer ao grupo e ter travessia do diretório, mas não permissão de escrita no arquivo ou diretório. O importador (UID previsto 10002) precisa conseguir alterar o grupo; falha de `chown`/`chmod` interrompe a operação sem liberar acesso adicional. No Windows, esta variável não altera permissões. Backups e cópias anteriores continuam `0600` em diretório privado, sem acesso web.
 - A restauração ajusta a cópia temporária antes de `os.replace`, preservando o SQLite atual se a política falhar. Na importação, o commit ocorre antes do ajuste final: uma falha de permissão pode ser reportada **após** os novos dados terem sido confirmados. Nesse caso, não presuma rollback; mantenha o painel parado ou sem acesso, confira o UUID e as permissões e só então retome a operação. Um arquivo SQLite novo é criado inicialmente como `0600`. Homologue na VPS a leitura `mode=ro` pela identidade web, as permissões dos diretórios e a ausência de escrita via grupo.
 - Confira dono, modo, ACL, montagem, backup fora da VPS, retenção dos backups externos, NTP, alertas e política de logs. UUID e horário não provam a origem; a proveniência depende da conta SFTP e isolamento verificados.
+
+## Permissões da recepção SFTP
+
+Matriz alvo (nada disto é criado automaticamente pelo projeto):
+
+| Conta | UID | GID primário | Suplementares | Shell |
+|---|---|---|---|---|
+| `ibd-web` (painel) | 10001 | 10001 | — | nologin |
+| `ibd-import` | 10002 | 10002 | 10001, 10003 | nologin |
+| `ibd-sftp` | 10003 | 10003 | — | nologin |
+
+| Caminho | Dono:grupo | Modo |
+|---|---|---|
+| `/srv`, `/srv/ibd`, `/srv/ibd/sftp` (chroot) | root:root | 0755 |
+| `/srv/ibd/sftp/inbox` | ibd-import:ibd-sftp | 3770 (ou 3730) |
+| arquivos recebidos | ibd-sftp:ibd-sftp | 0640 |
+| `/srv/ibd/receiver` (controle) | ibd-import:ibd-import | 0700 |
+| `/var/lib/ibd`, SQLite, `/var/backups/ibd` | política SQLite já homologada | sem alteração |
+
+Variáveis do importador e da CLI de manutenção (os padrões preservam o modo legado):
+
+| Variável | Padrão | Valor previsto |
+|---|---|---|
+| `IBD_INBOX_SENDER_UID` | ausente (modo legado) | `10003` |
+| `IBD_INBOX_SHARED_GID` | ausente (modo legado) | `10003` |
+| `IBD_RECEIVER_STATE_DIR` | ausente: controles no inbox | `/srv/ibd/receiver` |
+| `IBD_INBOX_OWNER_UID` | UID do importador | não definir (ou igual ao importador) |
+
+O receptor recusa:
+- configuração parcial (UID sem GID, ou o contrário);
+- modo compartilhado sem diretório de controle;
+- UID SFTP igual ao do importador, ou inexistente;
+- GID inexistente, igual ao primário do importador ou ao `IBD_SQLITE_READ_GID`, ou sem o importador como membro;
+- inbox fora de `3770`/`3730`, ou com dono ou grupo diferentes;
+- diretório de controle dentro do inbox, acessível ao grupo, ou em outro sistema de arquivos.
+
+O sticky bit impede que a conta SFTP apague ou renomeie entradas do importador. Como o importador é dono do diretório, ele pode mover arquivos para a quarentena e aplicar a retenção. Controles falsos que a conta SFTP crie no inbox (`.receiver.lock`, `.quarantine`, `receiver.status.json`) são ignorados.
+
+Bloco sshd sugerido para revisão (não aplicar sem homologação):
+
+```text
+Match User ibd-sftp
+    ChrootDirectory /srv/ibd/sftp
+    ForceCommand internal-sftp -u 0027 -d /inbox
+    AuthenticationMethods publickey
+    PasswordAuthentication no
+    PermitTTY no
+    AllowTcpForwarding no
+    AllowAgentForwarding no
+    X11Forwarding no
+    PermitTunnel no
+```
+
+No Windows, use `IBD_SFTP_REMOTE_DIRECTORY=/inbox` (caminho dentro do chroot). Homologue na VPS antes de ativar:
+
+1. O OpenSSH real anuncia `posix-rename@openssh.com` (verifique com `sftp -vvv`). Sem essa extensão, o `rename` legado faz `link`+`unlink`; uma importação simultânea veria `st_nlink == 2` e colocaria um arquivo válido em quarentena, e o rename falha se o destino existir.
+2. O arquivo enviado pelo cliente Windows chega como `0640`, com grupo `ibd-sftp`. O modo final é o modo pedido pelo cliente, mascarado por `-u 0027`; se chegar `0600`, o importador o rejeita.
+3. O chroot, a recusa de shell e o envio `put` + `rename` funcionam com a chave real.
+4. Avalie negar `symlink`, `hardlink@openssh.com` e `mkdir` com `internal-sftp -P`, confirmando a lista com `sftp-server -Q requests`. O receptor já os trata com segurança; negá-los reduz ruído e entradas para inspeção.
+5. Uma importação e um `prune` executados pelas units reais confirmam que inbox e controle estão sob o mesmo bind mount do systemd.
 
 **Bloqueios antes da implantação:** a conta Domínio existente foi autorizada pelo cliente, mas tem privilégios superiores à leitura; é necessária uma conta exclusiva de SELECT validada. O isolamento `snapshot` não foi homologado no SQL Anywhere real. A classificação da situação funcional e o modelo de acesso a todas as empresas ainda precisam de validação explícita do cliente. ACL/identidade das contas e permissões Linux não foram verificadas; leitura do SQLite pela conta web, agendamentos, monitoramento, restauração e backup externo ainda não foram exercitados na VPS. AUD-05/06/09 dependem dessas evidências operacionais. Não há parecer de prontidão para produção.

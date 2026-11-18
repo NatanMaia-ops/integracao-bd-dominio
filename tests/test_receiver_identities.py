@@ -1,0 +1,978 @@
+"""Separação entre conta SFTP e importador, com dados exclusivamente sintéticos."""
+
+import errno
+import json
+import os
+import shutil
+import socket
+import stat
+import subprocess
+import sys
+import tempfile
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from uuid import uuid4
+
+import pytest
+
+from integracao_bd_dominio import maintenance, sync
+from integracao_bd_dominio.snapshots import import_snapshot, load_snapshot
+
+POSIX = os.name != "nt"
+ROOT = POSIX and os.geteuid() == 0
+posix_only = pytest.mark.skipif(not POSIX, reason="Permissões POSIX")
+root_only = pytest.mark.skipif(not ROOT, reason="chown real exige root (Docker)")
+
+IDENTITY_VARIABLES = (
+    "IBD_INBOX_OWNER_UID",
+    "IBD_INBOX_SENDER_UID",
+    "IBD_INBOX_SHARED_GID",
+    "IBD_RECEIVER_STATE_DIR",
+    "IBD_SQLITE_READ_GID",
+)
+
+
+@pytest.fixture(autouse=True)
+def clean_identity_environment(monkeypatch):
+    for name in IDENTITY_VARIABLES:
+        monkeypatch.delenv(name, raising=False)
+
+
+def sample(*, generated_at=None, company="Empresa Sintética"):
+    return {
+        "snapshot_id": str(uuid4()),
+        "version": 1,
+        "generated_at": (generated_at or datetime.now(UTC)).isoformat(),
+        "companies": [{"codi_emp": 1, "nome_emp": company}],
+        "employees": [],
+        "vacations": [],
+        "certificates": [],
+    }
+
+
+def private_dir(path):
+    path.mkdir(mode=0o700)
+    if POSIX:
+        path.chmod(0o700)
+    return path
+
+
+def deliver(inbox, data, *, mode=0o600, uid=None, gid=None):
+    path = inbox / f"{data['snapshot_id']}.snapshot.json"
+    path.write_text(json.dumps(data), encoding="utf-8")
+    if uid is not None:
+        os.chown(path, uid, gid)
+    if POSIX:
+        path.chmod(mode)
+    return path
+
+
+def age(path, days):
+    moment = (datetime.now(UTC) - timedelta(days=days)).timestamp()
+    os.utime(path, (moment, moment), follow_symlinks=False)
+
+
+def legacy_with_state(tmp_path, monkeypatch):
+    inbox = private_dir(tmp_path / "inbox")
+    state = private_dir(tmp_path / "receiver")
+    monkeypatch.setenv("IBD_RECEIVER_STATE_DIR", str(state))
+    return inbox, state, tmp_path / "panel.sqlite3"
+
+
+# --- Configuração e compatibilidade -------------------------------------------------
+
+
+def test_default_layout_keeps_controls_in_inbox(tmp_path):
+    inbox = private_dir(tmp_path / "inbox")
+    layout = sync.receiver_layout(inbox)
+    assert layout.control == layout.inbox == inbox.resolve()
+    assert not layout.shared
+    data = sample()
+    deliver(inbox, data)
+    assert sync.import_inbox(inbox, tmp_path / "panel.sqlite3") == 1
+    status = json.loads((inbox / "receiver.status.json").read_text())
+    assert status["status"] == "imported"
+    assert status["inspection_required"] == 0
+
+
+def test_state_directory_holds_lock_status_and_quarantine(tmp_path, monkeypatch):
+    inbox, state, db = legacy_with_state(tmp_path, monkeypatch)
+    good = sample()
+    deliver(inbox, good)
+    bad = inbox / f"{uuid4()}.snapshot.json"
+    bad.write_text("inválido")
+    if POSIX:
+        bad.chmod(0o600)
+    assert sync.import_inbox(inbox, db) == 1
+    assert sorted(path.name for path in inbox.iterdir()) == [
+        f"{good['snapshot_id']}.snapshot.json"
+    ]
+    assert json.loads((state / "receiver.status.json").read_text())["status"] == (
+        "imported_with_rejections"
+    )
+    assert len(list((state / ".quarantine").glob("*.invalid"))) == 1
+    assert not (state / ".receiver.lock").exists()
+
+
+def test_state_directory_lock_blocks_import_restore_and_prune(tmp_path, monkeypatch):
+    inbox, state, db = legacy_with_state(tmp_path, monkeypatch)
+    backups = private_dir(tmp_path / "backups")
+    import_snapshot(db, sample())
+    backup = maintenance.backup_sqlite(db, backups)
+    with sync.exclusive_run(state, "receiver"):
+        with pytest.raises(RuntimeError, match="simultânea"):
+            sync.import_inbox(inbox, db)
+        with pytest.raises(RuntimeError, match="simultânea"):
+            maintenance.prune_files(inbox, db, backups)
+        with pytest.raises(RuntimeError, match="simultânea"):
+            maintenance.restore_sqlite(
+                backup, db, backups, inbox, offline_confirmed=True
+            )
+    # Um lock no inbox não substitui o lock do diretório de controle configurado.
+    assert maintenance.prune_files(inbox, db, backups)["snapshots"] == 0
+
+
+def test_legacy_lock_left_in_inbox_blocks_migrated_receiver(tmp_path, monkeypatch):
+    inbox, _, db = legacy_with_state(tmp_path, monkeypatch)
+    (inbox / ".receiver.lock").write_text(
+        f"pid={os.getpid()} host={socket.gethostname()} started=x\n"
+    )
+    with pytest.raises(RuntimeError, match="legado"):
+        sync.import_inbox(inbox, db)
+
+
+@pytest.mark.parametrize(
+    "relation", ["same", "inside", "parent", "symlink", "relative"]
+)
+def test_state_directory_must_be_separate_and_private(tmp_path, monkeypatch, relation):
+    inbox = private_dir(tmp_path / "inbox")
+    if relation == "same":
+        state = inbox
+    elif relation == "inside":
+        state = private_dir(inbox / "controle")
+    elif relation == "parent":
+        state = tmp_path
+    elif relation == "relative":
+        state = Path("receiver")
+    else:
+        target = private_dir(tmp_path / "real")
+        state = tmp_path / "link"
+        try:
+            state.symlink_to(target, target_is_directory=True)
+        except OSError:
+            pytest.skip("symlink indisponível neste ambiente")
+    monkeypatch.setenv("IBD_RECEIVER_STATE_DIR", str(state))
+    with pytest.raises(ValueError):
+        sync.receiver_layout(inbox)
+
+
+@posix_only
+def test_state_directory_with_group_access_is_rejected(tmp_path, monkeypatch):
+    inbox = private_dir(tmp_path / "inbox")
+    state = private_dir(tmp_path / "receiver")
+    state.chmod(0o750)
+    monkeypatch.setenv("IBD_RECEIVER_STATE_DIR", str(state))
+    with pytest.raises(ValueError, match="controle"):
+        sync.receiver_layout(inbox)
+
+
+@pytest.mark.parametrize(
+    ("sender", "group"),
+    [("10003", None), (None, "10003"), ("abc", "10003"), ("10003", "0"), ("-1", "5")],
+)
+def test_incomplete_or_invalid_shared_configuration(
+    tmp_path, monkeypatch, sender, group
+):
+    inbox = private_dir(tmp_path / "inbox")
+    if sender is not None:
+        monkeypatch.setenv("IBD_INBOX_SENDER_UID", sender)
+    if group is not None:
+        monkeypatch.setenv("IBD_INBOX_SHARED_GID", group)
+    with pytest.raises(ValueError):
+        sync.receiver_layout(inbox)
+
+
+@posix_only
+def test_shared_mode_requires_state_directory(tmp_path, monkeypatch):
+    inbox = private_dir(tmp_path / "inbox")
+    monkeypatch.setenv("IBD_INBOX_SENDER_UID", "10003")
+    monkeypatch.setenv("IBD_INBOX_SHARED_GID", "10003")
+    with pytest.raises(ValueError, match="IBD_RECEIVER_STATE_DIR"):
+        sync.receiver_layout(inbox)
+
+
+# --- Leitura segura e entradas hostis -----------------------------------------------
+
+
+def test_directory_entry_is_reported_without_aborting_import(tmp_path, monkeypatch):
+    inbox, state, db = legacy_with_state(tmp_path, monkeypatch)
+    odd = inbox / f"{uuid4()}.snapshot.json"
+    odd.mkdir()
+    deliver(inbox, sample())
+    assert sync.import_inbox(inbox, db) == 1
+    assert odd.is_dir()  # Não é movida nem apagada automaticamente.
+    status = json.loads((state / "receiver.status.json").read_text())
+    assert status["status"] == "imported_with_rejections"
+    assert status["inspection_required"] == 1
+    assert status["rejected_files"] == 0
+
+
+@posix_only
+def test_fifo_entry_does_not_block_receiver(tmp_path, monkeypatch):
+    inbox, state, db = legacy_with_state(tmp_path, monkeypatch)
+    fifo = inbox / f"{uuid4()}.snapshot.json"
+    os.mkfifo(fifo, 0o600)
+    assert sync.import_inbox(inbox, db) == 0
+    assert stat.S_ISFIFO(fifo.lstat().st_mode)
+    assert (
+        json.loads((state / "receiver.status.json").read_text())["inspection_required"]
+        == 1
+    )
+
+
+def test_symlink_is_quarantined_without_reading_target(tmp_path, monkeypatch):
+    inbox, state, db = legacy_with_state(tmp_path, monkeypatch)
+    outside = tmp_path / "fora.json"
+    secret = sample(company="Alvo Externo")
+    outside.write_text(json.dumps(secret))
+    link = inbox / f"{secret['snapshot_id']}.snapshot.json"
+    try:
+        link.symlink_to(outside)
+    except OSError:
+        pytest.skip("symlink indisponível neste ambiente")
+    assert sync.import_inbox(inbox, db) == 0
+    assert load_snapshot(db) is None
+    assert outside.read_text() == json.dumps(secret)
+    moved = list((state / ".quarantine").iterdir())
+    assert len(moved) == 1 and moved[0].is_symlink()
+
+
+@posix_only
+def test_hard_linked_snapshot_is_quarantined(tmp_path, monkeypatch):
+    inbox, state, db = legacy_with_state(tmp_path, monkeypatch)
+    data = sample()
+    path = deliver(inbox, data)
+    os.link(path, tmp_path / "outra-referencia")
+    assert sync.import_inbox(inbox, db) == 0
+    assert load_snapshot(db) is None
+    assert (tmp_path / "outra-referencia").exists()
+    assert len(list((state / ".quarantine").glob("*.invalid"))) == 1
+
+
+def test_content_change_during_read_is_rejected(tmp_path, monkeypatch):
+    inbox, state, db = legacy_with_state(tmp_path, monkeypatch)
+    previous = sample(generated_at=datetime.now(UTC) - timedelta(days=1))
+    import_snapshot(db, previous)
+    path = deliver(inbox, sample())
+    real_read = os.read
+    changed = []
+
+    def concurrent_writer(descriptor, size):
+        chunk = real_read(descriptor, size)
+        if not changed:
+            changed.append(True)
+            with path.open("ab") as stream:  # O remetente ainda é dono do arquivo.
+                stream.write(b" ")
+        return chunk
+
+    monkeypatch.setattr(os, "read", concurrent_writer)
+    assert sync.import_inbox(inbox, db) == 0
+    monkeypatch.setattr(os, "read", real_read)
+    assert changed
+    assert load_snapshot(db)["snapshot_id"] == previous["snapshot_id"]
+    assert len(list((state / ".quarantine").glob("*.invalid"))) == 1
+
+
+def test_replacement_between_check_and_open_is_rejected(tmp_path, monkeypatch):
+    inbox, state, db = legacy_with_state(tmp_path, monkeypatch)
+    path = deliver(inbox, sample())
+    impostor = sample(company="Substituto")
+    staged = tmp_path / "staged.json"
+    staged.write_text(json.dumps({**impostor, "snapshot_id": path.name[:36]}))
+    if POSIX:
+        staged.chmod(0o600)
+    real_open = os.open
+
+    def swap_then_open(target, flags, *args, **kwargs):
+        if flags == sync._READ_FLAGS and Path(target) == path and staged.exists():
+            os.replace(staged, path)
+        return real_open(target, flags, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", swap_then_open)
+    assert sync.import_inbox(inbox, db) == 0
+    monkeypatch.setattr(os, "open", real_open)
+    assert load_snapshot(db) is None
+    assert len(list((state / ".quarantine").glob("*.invalid"))) == 1
+
+
+@posix_only
+def test_symlink_swapped_after_check_is_not_followed(tmp_path, monkeypatch):
+    inbox, state, db = legacy_with_state(tmp_path, monkeypatch)
+    path = deliver(inbox, sample())
+    outside = tmp_path / "fora.json"
+    target = sample(company="Alvo Externo")
+    outside.write_text(json.dumps({**target, "snapshot_id": path.name[:36]}))
+    outside.chmod(0o600)
+    real_open = os.open
+
+    def swap_then_open(name, flags, *args, **kwargs):
+        if flags == sync._READ_FLAGS and Path(name) == path and not path.is_symlink():
+            path.unlink()
+            path.symlink_to(outside)
+        return real_open(name, flags, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", swap_then_open)
+    assert sync.import_inbox(inbox, db) == 0
+    monkeypatch.setattr(os, "open", real_open)
+    assert load_snapshot(db) is None
+    assert outside.exists()
+    assert [entry.is_symlink() for entry in (state / ".quarantine").iterdir()] == [True]
+
+
+def test_cross_mount_quarantine_fails_safely(tmp_path, monkeypatch):
+    inbox, state, db = legacy_with_state(tmp_path, monkeypatch)
+    previous = sample(generated_at=datetime.now(UTC) - timedelta(days=1))
+    import_snapshot(db, previous)
+    bad = inbox / f"{uuid4()}.snapshot.json"
+    bad.write_text("inválido")
+    if POSIX:
+        bad.chmod(0o600)
+    real_replace = os.replace
+
+    def cross_device(source, destination, *args, **kwargs):
+        if Path(source) == bad:
+            raise OSError(errno.EXDEV, "Invalid cross-device link")
+        return real_replace(source, destination, *args, **kwargs)
+
+    monkeypatch.setattr(os, "replace", cross_device)
+    with pytest.raises(RuntimeError, match="montagem"):
+        sync.import_inbox(inbox, db)
+    monkeypatch.setattr(os, "replace", real_replace)
+    assert bad.exists()
+    assert load_snapshot(db)["snapshot_id"] == previous["snapshot_id"]
+    assert json.loads((state / "receiver.status.json").read_text())["status"] == (
+        "failed"
+    )
+
+
+@posix_only
+def test_quarantine_retention_handles_links_and_bad_modes(tmp_path, monkeypatch):
+    inbox, state, db = legacy_with_state(tmp_path, monkeypatch)
+    backups = private_dir(tmp_path / "backups")
+    import_snapshot(db, sample())
+    quarantine = private_dir(state / ".quarantine")
+    outside = tmp_path / "preservar.txt"
+    outside.write_text("fora")
+    link = quarantine / f"{uuid4()}.snapshot.json.{uuid4().hex}.invalid"
+    link.symlink_to(outside)
+    loose = quarantine / f"{uuid4()}.snapshot.json.{uuid4().hex}.invalid"
+    loose.write_text("sintético")
+    loose.chmod(0o644)
+    for path in (link, loose):
+        age(path, 60)
+    assert maintenance.prune_files(inbox, db, backups)["quarantine"] == 2
+    assert outside.read_text() == "fora"
+
+
+# --- Modo compartilhado com UIDs reais (root em contêiner) ---------------------------
+
+
+def _existing_ids():
+    import grp
+    import pwd
+
+    sender = next(
+        entry.pw_uid for entry in pwd.getpwall() if entry.pw_uid not in (0, os.getuid())
+    )
+    groups = [
+        entry.gr_gid
+        for entry in grp.getgrall()
+        if entry.gr_gid not in (0, os.getegid())
+    ]
+    return sender, groups[0], groups[1]
+
+
+@pytest.fixture
+def shared(tmp_path, monkeypatch):
+    if not ROOT:
+        pytest.skip("chown real exige root (Docker)")
+    sender, gid, other_gid = _existing_ids()
+    inbox = tmp_path / "inbox"
+    inbox.mkdir()
+    os.chown(inbox, os.getuid(), gid)
+    inbox.chmod(0o3770)
+    state = private_dir(tmp_path / "receiver")
+    real_groups = os.getgroups()
+    monkeypatch.setattr(os, "getgroups", lambda: [*real_groups, gid])
+    monkeypatch.setenv("IBD_INBOX_SENDER_UID", str(sender))
+    monkeypatch.setenv("IBD_INBOX_SHARED_GID", str(gid))
+    monkeypatch.setenv("IBD_RECEIVER_STATE_DIR", str(state))
+
+    class Shared:
+        pass
+
+    env = Shared()
+    env.inbox, env.state, env.db = inbox, state, tmp_path / "panel.sqlite3"
+    env.sender, env.gid, env.other_gid = sender, gid, other_gid
+    env.deliver = lambda data, mode=0o640, uid=sender, group=gid: deliver(
+        inbox, data, mode=mode, uid=uid, gid=group
+    )
+    return env
+
+
+@root_only
+def test_shared_inbox_imports_sender_files_without_inbox_controls(shared):
+    data = sample()
+    shared.deliver(data)
+    layout = sync.receiver_layout(shared.inbox)
+    assert layout.shared and layout.file_uid == shared.sender
+    assert sync.import_inbox(shared.inbox, shared.db) == 1
+    assert load_snapshot(shared.db)["snapshot_id"] == data["snapshot_id"]
+    assert [path.name for path in shared.inbox.iterdir()] == [
+        f"{data['snapshot_id']}.snapshot.json"
+    ]
+    assert (shared.state / "receiver.status.json").exists()
+
+
+@root_only
+@pytest.mark.parametrize(
+    ("mode", "owner", "group"),
+    [
+        (0o600, "sender", "shared"),  # Sem leitura pelo grupo importador.
+        (0o660, "sender", "shared"),  # Escrita de grupo.
+        (0o644, "sender", "shared"),  # Leitura por outros.
+        (0o740, "sender", "shared"),  # Executável.
+        (0o2640, "sender", "shared"),  # Bit especial.
+        (0o640, "importer", "shared"),  # Dono incorreto.
+        (0o640, "sender", "other"),  # Grupo incorreto.
+    ],
+)
+def test_shared_inbox_rejects_unauthorized_file_metadata(shared, mode, owner, group):
+    uid = shared.sender if owner == "sender" else os.getuid()
+    gid = shared.gid if group == "shared" else shared.other_gid
+    path = shared.deliver(sample(), mode=mode, uid=uid, group=gid)
+    assert sync.import_inbox(shared.inbox, shared.db) == 0
+    assert not path.exists()
+    assert load_snapshot(shared.db) is None
+    assert len(list((shared.state / ".quarantine").glob("*.invalid"))) == 1
+
+
+@root_only
+@pytest.mark.parametrize("mode", [0o3770, 0o3730])
+def test_shared_inbox_accepts_restricted_modes(shared, mode):
+    shared.inbox.chmod(mode)
+    assert sync.receiver_layout(shared.inbox).shared
+
+
+@root_only
+@pytest.mark.parametrize(
+    "mode", [0o770, 0o2770, 0o1770, 0o3775, 0o3771, 0o3700, 0o3750, 0o7770]
+)
+def test_shared_inbox_rejects_excessive_or_unsafe_modes(shared, mode):
+    shared.inbox.chmod(mode)
+    with pytest.raises(ValueError, match="inbox compartilhado"):
+        sync.receiver_layout(shared.inbox)
+
+
+@root_only
+def test_shared_inbox_rejects_wrong_owner_or_group(shared):
+    os.chown(shared.inbox, os.getuid(), shared.other_gid)
+    shared.inbox.chmod(0o3770)
+    with pytest.raises(ValueError, match="inbox compartilhado"):
+        sync.receiver_layout(shared.inbox)
+    os.chown(shared.inbox, shared.sender, shared.gid)
+    shared.inbox.chmod(0o3770)
+    with pytest.raises(ValueError, match="inbox compartilhado"):
+        sync.receiver_layout(shared.inbox)
+
+
+@root_only
+@pytest.mark.parametrize(
+    "case",
+    ["same_uid", "missing_uid", "missing_gid", "primary", "not_member", "sqlite"],
+)
+def test_shared_identities_are_validated(shared, monkeypatch, case):
+    if case == "same_uid":
+        monkeypatch.setattr(os, "getuid", lambda: shared.sender)
+    elif case == "missing_uid":
+        monkeypatch.setenv("IBD_INBOX_SENDER_UID", "3999999998")
+    elif case == "missing_gid":
+        monkeypatch.setenv("IBD_INBOX_SHARED_GID", "3999999998")
+    elif case == "primary":
+        monkeypatch.setattr(os, "getegid", lambda: shared.gid)
+    elif case == "not_member":
+        monkeypatch.setattr(os, "getgroups", list)
+    else:
+        monkeypatch.setenv("IBD_SQLITE_READ_GID", str(shared.gid))
+    with pytest.raises(ValueError):
+        sync.receiver_layout(shared.inbox)
+
+
+@root_only
+def test_shared_inbox_rejects_owner_override_for_other_uid(shared, monkeypatch):
+    monkeypatch.setenv("IBD_INBOX_OWNER_UID", str(shared.sender))
+    with pytest.raises(ValueError, match="importador"):
+        sync.receiver_layout(shared.inbox)
+
+
+@root_only
+def test_sender_cannot_block_receiver_with_fake_controls(shared):
+    lock = shared.inbox / ".receiver.lock"
+    lock.write_text(f"pid={os.getpid()} host={socket.gethostname()} started=x\n")
+    os.chown(lock, shared.sender, shared.gid)
+    fake_quarantine = shared.inbox / ".quarantine"
+    fake_quarantine.mkdir()
+    os.chown(fake_quarantine, shared.sender, shared.gid)
+    fake_status = shared.inbox / "receiver.status.json"
+    fake_status.write_text('{"status": "imported"}')
+    os.chown(fake_status, shared.sender, shared.gid)
+    shared.deliver(sample())
+    assert sync.import_inbox(shared.inbox, shared.db) == 1
+    assert fake_status.read_text() == '{"status": "imported"}'
+    assert (
+        json.loads((shared.state / "receiver.status.json").read_text())["status"]
+        == "imported"
+    )
+
+
+@root_only
+def test_shared_retention_removes_only_authorized_snapshots(shared):
+    backups = private_dir(shared.db.parent / "backups")
+    current = sample(generated_at=datetime.now(UTC) - timedelta(days=2))
+    protected = shared.deliver(current)
+    assert sync.import_inbox(shared.inbox, shared.db) == 1
+    old = shared.deliver(sample(generated_at=datetime.now(UTC) - timedelta(days=3)))
+    newest = shared.deliver(sample(generated_at=datetime.now(UTC) - timedelta(days=4)))
+    unrelated = shared.inbox / "outro.txt"
+    unrelated.write_text("preservar")
+    for path in (protected, old):
+        age(path, 60)
+    quarantined = private_dir(shared.state / ".quarantine") / (
+        f"{uuid4()}.snapshot.json.{uuid4().hex}.invalid"
+    )
+    quarantined.write_text("sintético")
+    os.chown(quarantined, shared.sender, shared.gid)
+    age(quarantined, 60)
+    counts = maintenance.prune_files(shared.inbox, shared.db, backups)
+    assert counts["snapshots"] == 1 and counts["quarantine"] == 1
+    assert not old.exists() and not quarantined.exists()
+    assert protected.exists() and newest.exists() and unrelated.exists()
+
+
+@root_only
+def test_shared_retention_refuses_unexpected_owner_before_deleting(shared):
+    backups = private_dir(shared.db.parent / "backups")
+    old = shared.deliver(sample())
+    age(old, 60)
+    foreign = shared.deliver(sample(), uid=os.getuid())
+    with pytest.raises(ValueError):
+        maintenance.prune_files(shared.inbox, shared.db, backups)
+    assert old.exists() and foreign.exists()
+
+
+# --- Retenção diante de entradas criadas pelo remetente (11.8-D) ---------------------
+
+
+def _sender_entry(shared, kind, outside):
+    """Entrada anômala com nome de snapshot, criável apenas pela conta SFTP."""
+    path = shared.inbox / f"{uuid4()}.snapshot.json"
+    if kind == "directory":
+        path.mkdir()
+        os.chown(path, shared.sender, shared.gid)
+    elif kind == "symlink":
+        path.symlink_to(outside)
+        os.lchown(path, shared.sender, shared.gid)
+    elif kind == "hardlink":
+        path = shared.deliver(sample())
+        os.link(path, shared.inbox / "outra-referencia")
+    else:  # Modo permissivo.
+        path = shared.deliver(sample(), mode=0o666)
+    return path
+
+
+@root_only
+@pytest.mark.parametrize("kind", ["directory", "symlink", "hardlink", "mode"])
+def test_sender_anomaly_does_not_block_shared_retention(shared, tmp_path, kind):
+    backups = private_dir(tmp_path / "backups")
+    outside = tmp_path / "fora.txt"
+    outside.write_text("preservar")
+    import_snapshot(shared.db, sample())  # Snapshot protegido ausente do inbox.
+    older = shared.deliver(sample())
+    newest_valid = shared.deliver(sample())
+    age(older, 60)
+    age(newest_valid, 50)
+    anomaly = _sender_entry(shared, kind, outside)
+    counts = maintenance.prune_files(shared.inbox, shared.db, backups)
+    # O mais recente é calculado só entre válidos: a anomalia recente não
+    # desprotege o arquivo válido mais novo.
+    assert counts["snapshots"] == 1 and counts["inspection"] == 1
+    assert not older.exists() and newest_valid.exists()
+    assert os.path.lexists(anomaly)
+    assert outside.read_text() == "preservar"
+
+
+@root_only
+def test_sender_directory_in_quarantine_is_preserved(shared, tmp_path):
+    backups = private_dir(tmp_path / "backups")
+    import_snapshot(shared.db, sample())
+    quarantine = private_dir(shared.state / ".quarantine")
+    swapped = quarantine / f"{uuid4()}.snapshot.json.{uuid4().hex}.invalid"
+    swapped.mkdir()
+    os.chown(swapped, shared.sender, shared.gid)
+    expired = quarantine / f"{uuid4()}.snapshot.json.{uuid4().hex}.invalid"
+    expired.write_text("sintético")
+    os.chown(expired, shared.sender, shared.gid)
+    for path in (swapped, expired):
+        age(path, 60)
+    counts = maintenance.prune_files(shared.inbox, shared.db, backups)
+    assert counts["quarantine"] == 1 and counts["inspection"] == 1
+    assert swapped.is_dir() and not expired.exists()
+
+
+@root_only
+def test_quarantine_swap_race_no_longer_blocks_retention(shared, tmp_path, monkeypatch):
+    """Cenário B da 11.8-C, reproduzido de ponta a ponta."""
+    backups = private_dir(tmp_path / "backups")
+    import_snapshot(shared.db, sample())
+    bad = shared.inbox / f"{uuid4()}.snapshot.json"
+    bad.write_text("inválido")
+    os.chown(bad, shared.sender, shared.gid)
+    bad.chmod(0o640)
+    real_replace = os.replace
+
+    def swap(source, destination, *args, **kwargs):
+        if Path(source) == bad:
+            bad.unlink()
+            bad.mkdir()
+            os.chown(bad, shared.sender, shared.gid)
+        return real_replace(source, destination, *args, **kwargs)
+
+    monkeypatch.setattr(os, "replace", swap)
+    sync.import_inbox(shared.inbox, shared.db)
+    monkeypatch.setattr(os, "replace", real_replace)
+    moved = list((shared.state / ".quarantine").iterdir())
+    assert [path.is_dir() for path in moved] == [True]
+    age(moved[0], 60)
+    counts = maintenance.prune_files(shared.inbox, shared.db, backups)
+    assert counts["inspection"] == 1 and moved[0].is_dir()
+
+
+@root_only
+def test_foreign_directory_in_shared_inbox_stays_fail_closed(shared, tmp_path):
+    backups = private_dir(tmp_path / "backups")
+    old = shared.deliver(sample())
+    age(old, 60)
+    foreign = shared.inbox / f"{uuid4()}.snapshot.json"
+    foreign.mkdir()  # Dono = importador: não é algo que o remetente consiga criar.
+    with pytest.raises(sync.NonRegularEntry):
+        maintenance.prune_files(shared.inbox, shared.db, backups)
+    assert old.exists() and foreign.is_dir()
+
+
+@root_only
+def test_foreign_owner_in_quarantine_stays_fail_closed(shared, tmp_path):
+    backups = private_dir(tmp_path / "backups")
+    quarantine = private_dir(shared.state / ".quarantine")
+    stranger = quarantine / f"{uuid4()}.snapshot.json.{uuid4().hex}.invalid"
+    stranger.mkdir()
+    os.chown(stranger, shared.sender + 1, shared.gid)
+    with pytest.raises(ValueError, match="Proprietário"):
+        maintenance.prune_files(shared.inbox, shared.db, backups)
+    assert stranger.is_dir()
+
+
+@root_only
+@pytest.mark.parametrize("operation", ["lstat", "unlink"])
+def test_unexpected_filesystem_errors_stay_fail_closed(
+    shared, tmp_path, monkeypatch, operation
+):
+    backups = private_dir(tmp_path / "backups")
+    old = shared.deliver(sample())
+    keep = shared.deliver(sample())
+    age(old, 60)
+    real = getattr(Path, operation)
+
+    def denied(self, *args, **kwargs):
+        if self == old:
+            raise PermissionError(errno.EACCES, "negado")
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, operation, denied)
+    with pytest.raises(PermissionError):
+        maintenance.prune_files(shared.inbox, shared.db, backups)
+    monkeypatch.setattr(Path, operation, real)
+    assert old.exists() and keep.exists()
+
+
+@root_only
+def test_sender_swap_after_selection_is_preserved(shared, tmp_path, monkeypatch):
+    backups = private_dir(tmp_path / "backups")
+    old = shared.deliver(sample())
+    shared.deliver(sample())
+    age(old, 60)
+    replacement = tmp_path / "substituto"
+    replacement.write_text("conteúdo novo do remetente")
+    os.chown(replacement, shared.sender, shared.gid)
+    replacement.chmod(0o640)
+    real_entry = maintenance._shared_snapshot_entry
+
+    def swap_after_check(path, layout):
+        info = real_entry(path, layout)
+        if path == old:
+            os.replace(replacement, old)  # Mesmo nome, outro inode.
+        return info
+
+    monkeypatch.setattr(maintenance, "_shared_snapshot_entry", swap_after_check)
+    counts = maintenance.prune_files(shared.inbox, shared.db, backups)
+    assert counts["snapshots"] == 0 and counts["inspection"] == 1
+    assert old.read_text() == "conteúdo novo do remetente"
+
+
+@posix_only
+def test_legacy_directory_in_inbox_stays_fail_closed(tmp_path, monkeypatch):
+    inbox, _, db = legacy_with_state(tmp_path, monkeypatch)
+    backups = private_dir(tmp_path / "backups")
+    import_snapshot(db, sample())
+    old = deliver(inbox, sample())
+    age(old, 60)
+    (inbox / f"{uuid4()}.snapshot.json").mkdir()
+    with pytest.raises(ValueError, match="não regular"):
+        maintenance.prune_files(inbox, db, backups)
+    assert old.exists()
+
+
+def test_legacy_directory_in_quarantine_is_preserved(tmp_path, monkeypatch):
+    inbox, state, db = legacy_with_state(tmp_path, monkeypatch)
+    backups = private_dir(tmp_path / "backups")
+    import_snapshot(db, sample())
+    odd = private_dir(state / ".quarantine") / (
+        f"{uuid4()}.snapshot.json.{uuid4().hex}.invalid"
+    )
+    odd.mkdir()
+    counts = maintenance.prune_files(inbox, db, backups)
+    assert counts["inspection"] == 1 and odd.is_dir()
+
+
+@root_only
+def test_shared_restore_uses_state_directory_lock(shared):
+    backups = private_dir(shared.db.parent / "backups")
+    data = sample()
+    import_snapshot(shared.db, data)
+    backup = maintenance.backup_sqlite(shared.db, backups)
+    with (
+        sync.exclusive_run(shared.state, "receiver"),
+        pytest.raises(RuntimeError, match="simultânea"),
+    ):
+        maintenance.restore_sqlite(
+            backup, shared.db, backups, shared.inbox, offline_confirmed=True
+        )
+    maintenance.restore_sqlite(
+        backup, shared.db, backups, shared.inbox, offline_confirmed=True
+    )
+    assert load_snapshot(shared.db)["snapshot_id"] == data["snapshot_id"]
+
+
+# --- Isolamento real entre processos (contas ibd-* criadas no contêiner) -------------
+
+
+def _accounts():
+    import grp
+    import pwd
+
+    try:
+        return {
+            name: pwd.getpwnam(name) for name in ("ibd-web", "ibd-import", "ibd-sftp")
+        }, grp.getgrnam("ibd-sftp").gr_gid
+    except KeyError:
+        return None, None
+
+
+ATTEMPTS = r"""
+import json, os, sys
+results = {}
+def attempt(name, action):
+    try:
+        action()
+        results[name] = "allowed"
+    except PermissionError:
+        results[name] = "denied"
+for name, code in json.loads(sys.argv[1]).items():
+    attempt(name, lambda code=code: exec(code))
+print(json.dumps(results))
+"""
+
+
+@pytest.mark.skipif(not ROOT, reason="Troca de identidade exige root (Docker)")
+def test_kernel_isolation_between_sftp_importer_and_panel():
+    users, sftp_gid = _accounts()
+    if users is None:
+        pytest.skip("Contas ibd-web, ibd-import e ibd-sftp não provisionadas")
+    web, importer, sender = users["ibd-web"], users["ibd-import"], users["ibd-sftp"]
+    base = Path(tempfile.mkdtemp(prefix="ibd-identities-", dir="/tmp"))
+    try:
+        base.chmod(0o755)
+        chroot = base / "sftp"
+        chroot.mkdir(mode=0o755)
+        inbox = chroot / "inbox"
+        inbox.mkdir()
+        os.chown(inbox, importer.pw_uid, sftp_gid)
+        inbox.chmod(0o3770)
+        dirs = {}
+        for name in ("receiver", "lib", "backups"):
+            dirs[name] = base / name
+            dirs[name].mkdir(mode=0o700)
+            os.chown(dirs[name], importer.pw_uid, importer.pw_gid)
+        db = dirs["lib"] / "panel.sqlite3"
+        env = {
+            "PATH": os.environ.get("PATH", ""),
+            "IBD_INBOX_SENDER_UID": str(sender.pw_uid),
+            "IBD_INBOX_SHARED_GID": str(sftp_gid),
+            "IBD_RECEIVER_STATE_DIR": str(dirs["receiver"]),
+        }
+
+        def run(user, args, *, check=True, extra_env=None):
+            result = subprocess.run(
+                [sys.executable, *args],
+                user=user.pw_uid,
+                group=user.pw_gid,
+                extra_groups=[g for g in os.getgrouplist(user.pw_name, user.pw_gid)],
+                env={**env, **(extra_env or {})},
+                cwd=base,
+                capture_output=True,
+                text=True,
+                timeout=60,
+                check=False,
+            )
+            if check:
+                assert result.returncode == 0, result.stderr
+            return result
+
+        def attempts(user, actions):
+            output = run(user, ["-c", ATTEMPTS, json.dumps(actions)]).stdout
+            return json.loads(output)
+
+        def upload(data, name=None):
+            final = inbox / (name or f"{data['snapshot_id']}.snapshot.json")
+            code = (
+                "import os, sys\n"
+                "os.umask(0o027)\n"
+                "part = sys.argv[1] + '.part'\n"
+                "fd = os.open(part, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666)\n"
+                "os.write(fd, sys.argv[2].encode()); os.close(fd)\n"
+                "os.replace(part, sys.argv[1])\n"
+            )
+            run(sender, ["-c", code, str(final), json.dumps(data)])
+            return final
+
+        def importer_cli(*args):
+            return run(importer, ["-B", "-m", *args], check=False)
+
+        first = sample(generated_at=datetime.now(UTC) - timedelta(days=2))
+        delivered = upload(first)
+        info = delivered.stat()
+        assert (info.st_uid, info.st_gid) == (sender.pw_uid, sftp_gid)
+        assert stat.S_IMODE(info.st_mode) == 0o640  # umask 0027 + setgid do inbox
+        result = importer_cli(
+            "integracao_bd_dominio.sync", "--inbox", str(inbox), "--database", str(db)
+        )
+        assert result.returncode == 0 and "importados: 1" in result.stdout
+        assert sorted(p.name for p in inbox.iterdir()) == [delivered.name]
+
+        probe = inbox / "importer-probe"
+        run(importer, ["-c", f"open({str(probe)!r}, 'w').close()"])
+        receiver = dirs["receiver"]
+        sftp_results = attempts(
+            sender,
+            {
+                "listar_controle": f"os.listdir({str(receiver)!r})",
+                "criar_no_controle": f"open({str(receiver / 'x')!r}, 'w')",
+                "ler_status": f"open({str(receiver / 'receiver.status.json')!r})",
+                "apagar_status": f"os.unlink({str(receiver / 'receiver.status.json')!r})",
+                "ler_sqlite": f"open({str(db)!r}, 'rb')",
+                "listar_backups": f"os.listdir({str(dirs['backups'])!r})",
+                "apagar_arquivo_do_importador": f"os.unlink({str(probe)!r})",
+                "sobrescrever_arquivo_do_importador": (
+                    f"open({str(inbox / 'tmp')!r}, 'w').close(); "
+                    f"os.replace({str(inbox / 'tmp')!r}, {str(probe)!r})"
+                ),
+                "chmod_inbox": f"os.chmod({str(inbox)!r}, 0o777)",
+                "criar_no_chroot": f"open({str(chroot / 'x')!r}, 'w')",
+                "lock_falso_no_inbox": (
+                    f"open({str(inbox / '.receiver.lock')!r}, 'w').write("
+                    f"'pid=1 host={socket.gethostname()} started=x\\n')"
+                ),
+                "quarentena_falsa_no_inbox": f"os.mkdir({str(inbox / '.quarantine')!r})",
+            },
+        )
+        assert sftp_results == {
+            "listar_controle": "denied",
+            "criar_no_controle": "denied",
+            "ler_status": "denied",
+            "apagar_status": "denied",
+            "ler_sqlite": "denied",
+            "listar_backups": "denied",
+            "apagar_arquivo_do_importador": "denied",
+            "sobrescrever_arquivo_do_importador": "denied",
+            "chmod_inbox": "denied",
+            "criar_no_chroot": "denied",
+            "lock_falso_no_inbox": "allowed",
+            "quarentena_falsa_no_inbox": "allowed",
+        }
+        assert probe.exists()
+
+        web_results = attempts(
+            web,
+            {
+                "listar_inbox": f"os.listdir({str(inbox)!r})",
+                "ler_snapshot": f"open({str(delivered)!r}, 'rb')",
+                "criar_no_inbox": f"open({str(inbox / 'web')!r}, 'w')",
+                "listar_controle": f"os.listdir({str(receiver)!r})",
+            },
+        )
+        assert set(web_results.values()) == {"denied"}
+
+        # Controles falsos no inbox não bloqueiam o receptor; link é quarentenado.
+        newer = sample()
+        upload(newer)
+        hostile = upload(sample(), name=f"{uuid4()}.snapshot.json")
+        run(sender, ["-c", f"import os; os.unlink({str(hostile)!r})"])
+        run(
+            sender,
+            ["-c", f"import os; os.symlink({str(db)!r}, {str(hostile)!r})"],
+        )
+        result = importer_cli(
+            "integracao_bd_dominio.sync", "--inbox", str(inbox), "--database", str(db)
+        )
+        assert result.returncode == 0 and "importados: 1" in result.stdout
+        status = json.loads((receiver / "receiver.status.json").read_text())
+        assert status["status"] == "imported_with_rejections"
+        assert status["snapshot_id"] == newer["snapshot_id"]
+        assert not hostile.is_symlink()
+        assert any(p.is_symlink() for p in (receiver / ".quarantine").iterdir())
+
+        # Retenção: o remetente envelhece o próprio arquivo; o importador o remove.
+        old_time = (datetime.now(UTC) - timedelta(days=60)).timestamp()
+        run(
+            sender,
+            [
+                "-c",
+                f"import os; os.utime({str(delivered)!r}, ({old_time}, {old_time}))",
+            ],
+        )
+        run(importer, ["-c", f"import os; os.unlink({str(probe)!r})"])
+        result = importer_cli(
+            "integracao_bd_dominio.maintenance",
+            "prune",
+            "--inbox",
+            str(inbox),
+            "--database",
+            str(db),
+            "--backup-dir",
+            str(dirs["backups"]),
+        )
+        assert result.returncode == 0, result.stderr
+        assert "snapshots=1" in result.stdout
+        assert not delivered.exists()
+        assert (inbox / f"{newer['snapshot_id']}.snapshot.json").exists()
+    finally:
+        shutil.rmtree(base, ignore_errors=True)

@@ -118,8 +118,8 @@ esses caminhos ou opções por requisições web.
 
 Agendar `python -B -m integracao_bd_dominio.sender` no Windows Task Scheduler com uma conta de serviço de
 leitura e diretório de saída privado. Agendar na VPS `python -m
-integracao_bd_dominio.sync --inbox /srv/ibd/inbox --database
-/srv/ibd/data/panel.sqlite3` por timer local, após a janela de envio. O comando
+integracao_bd_dominio.sync --inbox /srv/ibd/sftp/inbox --database
+/var/lib/ibd/panel.sqlite3` por timer local, após a janela de envio. O comando
 da VPS pode ser executado manualmente com dados fictícios antes do agendamento.
 As duas rotinas usam arquivos de trava exclusivos e status JSON sem dados de
 funcionários. Se uma execução for interrompida e deixar uma trava, verificar
@@ -151,16 +151,41 @@ gerada perto ou depois da importação anterior, pode substituí-lo com registro
 em `import_audit`; arquivos históricos não são usados nessa recuperação.
 
 O receptor aceita apenas um diretório absoluto fora do repositório. No Linux,
-o inbox e seus arquivos devem pertencer ao UID definido em
-`IBD_INBOX_OWNER_UID` (padrão: UID do processo importador), sem acesso para
-"outros" e sem escrita para o grupo. Arquivos devem ser regulares, sem hard
-links. O processo importador precisa de permissão de escrita no inbox para
-criar locks e mover arquivos rejeitados para `.quarantine`, que deve ser
-privada. Uma configuração simples é executar o importador sob a conta SFTP
-dedicada, mantendo o processo web em outra conta sem escrita no inbox. No
-Windows, a biblioteca padrão não verifica ACLs: confirme-as manualmente antes
-do uso operacional. Confirme também propriedade e permissões dos diretórios
-ancestrais, do SQLite e dos backups na VPS real.
+há dois modos:
+
+- **Legado (padrão):** o inbox e seus arquivos pertencem ao UID definido em
+  `IBD_INBOX_OWNER_UID` (padrão: UID do processo importador), sem acesso para
+  "outros" e sem escrita para o grupo.
+- **Identidades separadas:** habilitado somente quando `IBD_INBOX_SENDER_UID`
+  (UID da conta SFTP) e `IBD_INBOX_SHARED_GID` (grupo dedicado da conta SFTP)
+  são definidos juntos, o que também exige `IBD_RECEIVER_STATE_DIR`. O inbox
+  pertence ao importador e ao grupo compartilhado, com modo `3770` ou `3730`
+  (setgid + sticky, nenhum acesso para outros). Os arquivos pertencem ao UID
+  SFTP e ao grupo compartilhado, são legíveis pelo grupo e não podem ter
+  escrita de grupo, execução, bits especiais ou acesso de outros. O importador
+  precisa pertencer ao grupo como grupo suplementar; o grupo não pode ser o
+  primário do importador nem o `IBD_SQLITE_READ_GID` do painel.
+
+Em ambos os modos, os arquivos precisam ser regulares, sem symlink e sem hard
+link. São abertos com `O_NOFOLLOW`; dono, modo e tamanho são verificados no
+descritor aberto. A leitura é rejeitada se o arquivo mudar durante a leitura,
+e o JSON validado é exatamente o importado. Diretórios, FIFOs e outras entradas
+não regulares não são movidos: aparecem em `inspection_required` no status para
+inspeção manual, sem interromper a importação dos demais arquivos.
+
+`IBD_RECEIVER_STATE_DIR` (opcional no modo legado) define um diretório privado
+do importador (`0700`) para `.receiver.lock`, `receiver.status.json` e
+`.quarantine`. Sem essa variável, esses controles continuam no inbox, como
+antes; nenhuma localização muda implicitamente. O diretório precisa estar fora
+do inbox e no **mesmo sistema de arquivos e ponto de montagem**, porque a
+quarentena usa rename atômico. Se encontrar `.receiver.lock` do importador no
+inbox, o receptor recusa a execução: conclua a migração com os timers parados.
+Nunca execute o importador sob a conta SFTP.
+
+No Windows, a biblioteca padrão não verifica ACLs: confirme-as manualmente antes
+do uso operacional. O modo de identidades separadas exige POSIX. Confirme também
+propriedade e permissões dos diretórios ancestrais, do SQLite e dos backups na
+VPS real.
 
 Cada JSON inválido é colocado em quarentena com nome distinto; o status local
 registra apenas a quantidade rejeitada, sem conteúdo pessoal. Falha ao mover
