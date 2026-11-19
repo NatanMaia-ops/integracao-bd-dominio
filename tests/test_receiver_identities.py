@@ -16,6 +16,7 @@ from uuid import uuid4
 import pytest
 
 from integracao_bd_dominio import maintenance, sync
+from integracao_bd_dominio.incidents import initialize_history
 from integracao_bd_dominio.snapshots import import_snapshot, load_snapshot
 
 POSIX = os.name != "nt"
@@ -75,6 +76,7 @@ def age(path, days):
 def legacy_with_state(tmp_path, monkeypatch):
     inbox = private_dir(tmp_path / "inbox")
     state = private_dir(tmp_path / "receiver")
+    initialize_history(state)
     monkeypatch.setenv("IBD_RECEIVER_STATE_DIR", str(state))
     return inbox, state, tmp_path / "panel.sqlite3"
 
@@ -84,6 +86,7 @@ def legacy_with_state(tmp_path, monkeypatch):
 
 def test_default_layout_keeps_controls_in_inbox(tmp_path):
     inbox = private_dir(tmp_path / "inbox")
+    initialize_history(inbox)
     layout = sync.receiver_layout(inbox)
     assert layout.control == layout.inbox == inbox.resolve()
     assert not layout.shared
@@ -302,7 +305,40 @@ def test_replacement_between_check_and_open_is_rejected(tmp_path, monkeypatch):
     assert sync.import_inbox(inbox, db) == 0
     monkeypatch.setattr(os, "open", real_open)
     assert load_snapshot(db) is None
-    assert len(list((state / ".quarantine").glob("*.invalid"))) == 1
+    assert path.is_file()
+    assert not (state / ".quarantine").exists()
+    assert (
+        json.loads((state / "receiver.status.json").read_text())["inspection_required"]
+        == 1
+    )
+
+
+def test_inspected_replacement_can_be_rejected_later(tmp_path, monkeypatch):
+    from integracao_bd_dominio.incidents import list_pending_incidents
+
+    inbox, state, db = legacy_with_state(tmp_path, monkeypatch)
+    path = deliver(inbox, sample())
+    staged = tmp_path / "invalid.json"
+    staged.write_bytes(b"synthetic invalid")
+    if POSIX:
+        staged.chmod(0o600)
+    real_open = os.open
+
+    def swap_then_open(target, flags, *args, **kwargs):
+        if flags == sync._READ_FLAGS and Path(target) == path and staged.exists():
+            os.replace(staged, path)
+        return real_open(target, flags, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "open", swap_then_open)
+        assert sync.import_inbox(inbox, db) == 0
+    assert path.exists()
+    assert sync.import_inbox(inbox, db) == 0
+    assert not path.exists()
+    assert {row["quarantine_status"] for row in list_pending_incidents(state)} == {
+        "not_applicable",
+        "confirmed",
+    }
 
 
 @posix_only
@@ -326,7 +362,8 @@ def test_symlink_swapped_after_check_is_not_followed(tmp_path, monkeypatch):
     monkeypatch.setattr(os, "open", real_open)
     assert load_snapshot(db) is None
     assert outside.exists()
-    assert [entry.is_symlink() for entry in (state / ".quarantine").iterdir()] == [True]
+    assert path.is_symlink()
+    assert not (state / ".quarantine").exists()
 
 
 def test_cross_mount_quarantine_fails_safely(tmp_path, monkeypatch):
@@ -406,6 +443,7 @@ def shared(tmp_path, monkeypatch):
     monkeypatch.setattr(os, "getgroups", lambda: [*real_groups, gid])
     monkeypatch.setenv("IBD_INBOX_SENDER_UID", str(sender))
     monkeypatch.setenv("IBD_INBOX_SHARED_GID", str(gid))
+    initialize_history(state)
     monkeypatch.setenv("IBD_RECEIVER_STATE_DIR", str(state))
 
     class Shared:
@@ -822,12 +860,20 @@ def test_kernel_isolation_between_sftp_importer_and_panel():
             dirs[name] = base / name
             dirs[name].mkdir(mode=0o700)
             os.chown(dirs[name], importer.pw_uid, importer.pw_gid)
+        os.chown(dirs["lib"], importer.pw_uid, web.pw_gid)
+        dirs["lib"].chmod(0o710)
+        for ancestor in dirs["receiver"].parents:
+            info = ancestor.stat()
+            assert info.st_uid in {0, importer.pw_uid}
+            assert not info.st_mode & 0o022 or info.st_mode & stat.S_ISVTX
+        assert stat.S_IMODE(dirs["receiver"].stat().st_mode) == 0o700
         db = dirs["lib"] / "panel.sqlite3"
         env = {
             "PATH": os.environ.get("PATH", ""),
             "IBD_INBOX_SENDER_UID": str(sender.pw_uid),
             "IBD_INBOX_SHARED_GID": str(sftp_gid),
             "IBD_RECEIVER_STATE_DIR": str(dirs["receiver"]),
+            "IBD_SQLITE_READ_GID": str(web.pw_gid),
         }
 
         def run(user, args, *, check=True, extra_env=None):
@@ -866,6 +912,11 @@ def test_kernel_isolation_between_sftp_importer_and_panel():
 
         def importer_cli(*args):
             return run(importer, ["-B", "-m", *args], check=False)
+
+        result = importer_cli(
+            "integracao_bd_dominio.maintenance", "init-incidents", "--inbox", str(inbox)
+        )
+        assert result.returncode == 0, result.stderr
 
         first = sample(generated_at=datetime.now(UTC) - timedelta(days=2))
         delivered = upload(first)
@@ -949,6 +1000,63 @@ def test_kernel_isolation_between_sftp_importer_and_panel():
         assert status["snapshot_id"] == newer["snapshot_id"]
         assert not hostile.is_symlink()
         assert any(p.is_symlink() for p in (receiver / ".quarantine").iterdir())
+        history = receiver / "incidents.sqlite3"
+        marker = receiver / "incidents.initialized"
+        assert (history.stat().st_uid, stat.S_IMODE(history.stat().st_mode)) == (
+            importer.pw_uid,
+            0o600,
+        )
+        assert (marker.stat().st_uid, stat.S_IMODE(marker.stat().st_mode)) == (
+            importer.pw_uid,
+            0o600,
+        )
+        run(
+            importer,
+            [
+                "-B",
+                "-c",
+                (
+                    "import sys; from integracao_bd_dominio.incidents import list_pending_incidents; "
+                    "[row] = list_pending_incidents(sys.argv[1]); "
+                    "assert row['quarantine_status'] == 'confirmed'; "
+                    "assert row['resolution_status'] == 'pending'; "
+                    "assert row['file_name'] == sys.argv[2]"
+                ),
+                str(receiver),
+                hostile.name,
+            ],
+        )
+        for user in (sender, web):
+            assert attempts(
+                user,
+                {
+                    "ler_historico": f"open({str(history)!r}, 'rb')",
+                    "escrever_historico": f"os.open({str(history)!r}, os.O_RDWR)",
+                    "ler_marcador": f"open({str(marker)!r}, 'rb')",
+                    "escrever_marcador": f"os.open({str(marker)!r}, os.O_RDWR)",
+                },
+            ) == {
+                "ler_historico": "denied",
+                "escrever_historico": "denied",
+                "ler_marcador": "denied",
+                "escrever_marcador": "denied",
+            }
+        run(
+            web,
+            [
+                "-B",
+                "-c",
+                (
+                    "import sys; from integracao_bd_dominio.snapshots import load_snapshot; "
+                    "assert load_snapshot(sys.argv[1])['snapshot_id'] == sys.argv[2]"
+                ),
+                str(db),
+                newer["snapshot_id"],
+            ],
+        )
+        assert attempts(
+            web, {"escrever_painel": f"os.open({str(db)!r}, os.O_RDWR)"}
+        ) == {"escrever_painel": "denied"}
 
         # Retenção: o remetente envelhece o próprio arquivo; o importador o remove.
         old_time = (datetime.now(UTC) - timedelta(days=60)).timestamp()

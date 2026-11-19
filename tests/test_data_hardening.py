@@ -14,6 +14,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from integracao_bd_dominio import sync
+from integracao_bd_dominio.incidents import initialize_history
 from integracao_bd_dominio.limits import ReportLimitError
 from integracao_bd_dominio.pdf_reports import render_report
 from integracao_bd_dominio.queries import execute_query_as_dicts
@@ -156,6 +157,7 @@ def test_pdf_limit_refuses_complete_export_without_partial_file(monkeypatch):
 def test_corrupt_older_file_is_quarantined_and_valid_newer_imported(tmp_path):
     inbox = tmp_path / "inbox"
     inbox.mkdir(mode=0o700)
+    initialize_history(inbox)
     db = tmp_path / "panel.sqlite3"
     old = sample(generated_at=(datetime.now(UTC) - timedelta(days=1)).isoformat())
     import_snapshot(db, old)
@@ -181,6 +183,7 @@ def test_excessive_inbox_file_is_quarantined_without_loading(tmp_path, monkeypat
     monkeypatch.setenv("IBD_MAX_SNAPSHOT_BYTES", "1024")
     inbox = tmp_path / "inbox"
     inbox.mkdir(mode=0o700)
+    initialize_history(inbox)
     path = inbox / f"{uuid4()}.snapshot.json"
     path.write_bytes(b"x" * 1025)
     path.chmod(0o600)
@@ -192,6 +195,7 @@ def test_excessive_inbox_file_is_quarantined_without_loading(tmp_path, monkeypat
 def test_future_file_cannot_block_a_valid_update(tmp_path):
     inbox = tmp_path / "inbox"
     inbox.mkdir(mode=0o700)
+    initialize_history(inbox)
     db = tmp_path / "panel.sqlite3"
     old = sample(generated_at=(datetime.now(UTC) - timedelta(days=1)).isoformat())
     import_snapshot(db, old)
@@ -211,6 +215,7 @@ def test_future_file_cannot_block_a_valid_update(tmp_path):
 def test_quarantine_failure_preserves_previous_snapshot(tmp_path, monkeypatch):
     inbox = tmp_path / "inbox"
     inbox.mkdir(mode=0o700)
+    initialize_history(inbox)
     db = tmp_path / "panel.sqlite3"
     old = sample()
     import_snapshot(db, old)

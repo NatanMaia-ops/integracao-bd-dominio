@@ -13,6 +13,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from uuid import uuid4
 
+from integracao_bd_dominio import incidents
 from integracao_bd_dominio.snapshots import (
     _sqlite_read_gid,
     apply_sqlite_permissions,
@@ -130,12 +131,15 @@ def _shared_snapshot_entry(path, layout):
     return info
 
 
-def _prune_shared_snapshots(layout, days, protected_id):
+def _prune_shared_snapshots(layout, days, protected_id, pending_names):
     """Retenção do inbox compartilhado; devolve (removidos, preservados)."""
     valid = []
     preserved = 0
     for path in layout.inbox.iterdir():
         if not SNAPSHOT_NAME.fullmatch(path.name):
+            continue
+        if path.name in pending_names:
+            preserved += 1
             continue
         info = _shared_snapshot_entry(path, layout)
         if info is None:
@@ -309,18 +313,20 @@ def restore_sqlite(
             temporary.unlink(missing_ok=True)
 
 
-def _eligible_files(directory, pattern, cutoff):
+def _eligible_files(directory, pattern, cutoff, excluded=()):
     for path in directory.iterdir():
-        if not pattern.fullmatch(path.name):
+        if path.name in excluded or not pattern.fullmatch(path.name):
             continue
         info = _regular_child(path, directory, pattern)
         if datetime.fromtimestamp(info.st_mtime, UTC) < cutoff:
             yield path
 
 
-def _prune_snapshots(directory, days, protected_id):
+def _prune_snapshots(directory, days, protected_id, pending_names=()):
     all_snapshots = [
-        path for path in directory.iterdir() if SNAPSHOT_NAME.fullmatch(path.name)
+        path
+        for path in directory.iterdir()
+        if SNAPSHOT_NAME.fullmatch(path.name) and path.name not in pending_names
     ]
     if not all_snapshots:
         return 0
@@ -329,7 +335,7 @@ def _prune_snapshots(directory, days, protected_id):
     newest = max(all_snapshots, key=lambda path: path.stat().st_mtime_ns)
     cutoff = datetime.now(UTC) - timedelta(days=days)
     removed = 0
-    for path in _eligible_files(directory, SNAPSHOT_NAME, cutoff):
+    for path in _eligible_files(directory, SNAPSHOT_NAME, cutoff, pending_names):
         if path == newest or SNAPSHOT_NAME.fullmatch(path.name)[1] == protected_id:
             continue
         path.unlink()
@@ -356,17 +362,20 @@ def prune_files(
     if layout.shared:
         owners.add(layout.file_uid)
     with exclusive_run(layout.control, "receiver"), exclusive_run(backups, "backup"):
+        pending = incidents.pending_quarantines(layout.control)
+        pending_names = {item["file_name"] for item in pending}
+        pending_destinations = {item["destination"] for item in pending}
         expired_backups = _backup_prune_candidates(backups, policy)
         current = load_snapshot(db)
         protected = current["snapshot_id"] if current else None
         if layout.shared:
             counts["snapshots"], counts["inspection"] = _prune_shared_snapshots(
-                layout, policy.snapshots_days, protected
+                layout, policy.snapshots_days, protected, pending_names
             )
         else:
             # Modo legado: verificação histórica e fail-closed inalterados.
             counts["snapshots"] = _prune_snapshots(
-                layout.inbox, policy.snapshots_days, protected
+                layout.inbox, policy.snapshots_days, protected, pending_names
             )
         quarantine = layout.control / ".quarantine"
         if quarantine.exists():
@@ -380,6 +389,9 @@ def prune_files(
             cutoff = datetime.now(UTC) - timedelta(days=policy.quarantine_days)
             for path in quarantine.iterdir():
                 if not QUARANTINE_NAME.fullmatch(path.name):
+                    continue
+                if path.name in pending_destinations:
+                    counts["inspection"] += 1
                     continue
                 info = _quarantine_child(path, quarantine, owners)
                 if info is None:
@@ -409,6 +421,45 @@ def prune_files(
     return counts
 
 
+def _incident_backup_directory(layout, value):
+    directory = _backup_directory(value)
+    for operational in (layout.control, layout.inbox):
+        if (
+            directory == operational
+            or directory in operational.parents
+            or operational in directory.parents
+        ):
+            raise ValueError("O backup de incidentes exige diretório separado")
+    return directory
+
+
+def _manage_incidents(args):
+    layout = receiver_layout(args.inbox)
+    with exclusive_run(layout.control, "receiver"):
+        if args.command == "init-incidents":
+            incidents.initialize_history(layout.control)
+        elif args.command == "adopt-incidents":
+            incidents.adopt_history(
+                layout.control,
+                offline_confirmed=args.offline_confirmed,
+                resume_identity=args.resume_identity,
+            )
+        elif args.command == "backup-incidents":
+            directory = _incident_backup_directory(layout, args.backup_dir)
+            bundle = incidents.backup_history(layout.control, directory)
+            print(f"Conjunto de incidentes: {bundle.name}")
+        else:
+            directory = _incident_backup_directory(layout, args.backup_dir)
+            incidents.restore_history(
+                layout.control,
+                directory,
+                args.bundle,
+                history_id=args.history_id,
+                offline_confirmed=args.offline_confirmed,
+                reconciled=args.reconciled,
+            )
+
+
 def main():
     parser = argparse.ArgumentParser(description="Manutenção local do IBD-5")
     command = parser.add_subparsers(dest="command", required=True)
@@ -426,6 +477,26 @@ def main():
     restore.add_argument("--backup-dir", required=True)
     restore.add_argument("--inbox", required=True)
     restore.add_argument("--offline-confirmed", action="store_true")
+    init_history = command.add_parser("init-incidents")
+    init_history.add_argument("--inbox", required=True)
+    adopt_history = command.add_parser("adopt-incidents")
+    adopt_history.add_argument("--inbox", required=True)
+    adopt_history.add_argument(
+        "--offline-confirmed", action="store_true", required=True
+    )
+    adopt_history.add_argument("--resume-identity")
+    backup_history = command.add_parser("backup-incidents")
+    backup_history.add_argument("--inbox", required=True)
+    backup_history.add_argument("--backup-dir", required=True)
+    restore_history = command.add_parser("restore-incidents")
+    restore_history.add_argument("--inbox", required=True)
+    restore_history.add_argument("--backup-dir", required=True)
+    restore_history.add_argument("--bundle", required=True)
+    restore_history.add_argument("--history-id", required=True)
+    restore_history.add_argument(
+        "--offline-confirmed", action="store_true", required=True
+    )
+    restore_history.add_argument("--reconciled", action="store_true", required=True)
     args = parser.parse_args()
     try:
         if args.command == "backup":
@@ -442,7 +513,7 @@ def main():
                 "Retenção concluída: "
                 + ", ".join(f"{key}={value}" for key, value in counts.items())
             )
-        else:
+        elif args.command == "restore":
             restore_sqlite(
                 args.backup_file,
                 args.database,
@@ -451,6 +522,9 @@ def main():
                 offline_confirmed=args.offline_confirmed,
             )
             print("Restauração concluída; valide o painel antes de reiniciar serviços.")
+        else:
+            _manage_incidents(args)
+            print("Operação administrativa de incidentes concluída.")
     except Exception:  # noqa: BLE001 - mensagens SQLite podem conter dados privados
         raise SystemExit(
             "Manutenção falhou; dados anteriores preservados quando possível."

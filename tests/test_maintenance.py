@@ -9,6 +9,7 @@ from uuid import uuid4
 import pytest
 
 from integracao_bd_dominio import maintenance, sync
+from integracao_bd_dominio.incidents import initialize_history
 from integracao_bd_dominio.snapshots import import_snapshot, load_snapshot
 
 
@@ -32,6 +33,7 @@ def folders(tmp_path):
     if os.name != "nt":
         inbox.chmod(0o700)
         backups.chmod(0o700)
+    initialize_history(inbox)
     return inbox, backups, tmp_path / "panel.sqlite3"
 
 
@@ -359,3 +361,136 @@ def test_inbox_rejects_weak_permissions(tmp_path):
     inbox.chmod(0o755)
     with pytest.raises(ValueError, match="Proprietário ou permissões"):
         maintenance.prune_files(inbox, db, backups)
+
+
+def test_incident_admin_cli_holds_lock_and_restores_pending_intent(
+    tmp_path, monkeypatch
+):
+    import json
+    import sys
+    from uuid import uuid4
+
+    from integracao_bd_dominio import incidents
+
+    inbox = tmp_path / "inbox"
+    backups = tmp_path / "history-backups"
+    inbox.mkdir(mode=0o700)
+    backups.mkdir(mode=0o700)
+
+    def run(command, *args):
+        monkeypatch.setattr(
+            sys, "argv", ["maintenance", command, "--inbox", str(inbox), *args]
+        )
+        maintenance.main()
+
+    with (
+        maintenance.exclusive_run(inbox, "receiver"),
+        pytest.raises(SystemExit, match="Manutenção falhou"),
+    ):
+        run("init-incidents")
+    assert not (inbox / "incidents.sqlite3").exists()
+    run("init-incidents")
+    event = incidents.record_incident(
+        inbox,
+        file_name=f"{uuid4()}.snapshot.json",
+        event_type="rejected",
+        reason_code="invalid_snapshot",
+        entry_identity="synthetic-entry",
+        rename_identity="synthetic-destination",
+    )
+    expected = incidents.pending_quarantines(inbox)
+    assert expected[0]["event_id"] == event
+    with pytest.raises(SystemExit, match="Manutenção falhou"):
+        run("backup-incidents", "--backup-dir", str(inbox))
+    run("backup-incidents", "--backup-dir", str(backups))
+    [bundle] = backups.iterdir()
+    manifest = json.loads((bundle / "manifest.json").read_text())
+    args = (
+        "--backup-dir",
+        str(backups),
+        "--bundle",
+        bundle.name,
+        "--history-id",
+        manifest["history_id"],
+        "--offline-confirmed",
+    )
+    with pytest.raises(SystemExit):
+        run("restore-incidents", *args)
+    with pytest.raises(SystemExit, match="Manutenção falhou"):
+        run("restore-incidents", *args, "--reconciled")
+    assert incidents.pending_quarantines(inbox) == expected
+    (inbox / "incidents.sqlite3").rename(tmp_path / "preserved.sqlite3")
+    (inbox / "incidents.initialized").rename(tmp_path / "preserved.marker")
+    run("restore-incidents", *args, "--reconciled")
+    assert incidents.pending_quarantines(inbox) == expected
+
+
+@pytest.mark.parametrize("failure", ["hash", "uuid", "orphan", "partial"])
+def test_incident_restore_refuses_inconsistent_artifacts(tmp_path, failure):
+    from uuid import uuid4
+
+    from integracao_bd_dominio import incidents
+
+    state = tmp_path / "receiver"
+    backups = tmp_path / "history-backups"
+    state.mkdir(mode=0o700)
+    backups.mkdir(mode=0o700)
+    identity = incidents.initialize_history(state)
+    bundle = incidents.backup_history(state, backups)
+    db = state / "incidents.sqlite3"
+    db.unlink()
+    if failure == "hash":
+        with (bundle / db.name).open("ab") as stream:
+            stream.write(b"synthetic tamper")
+    elif failure == "uuid":
+        identity = str(uuid4())
+    elif failure == "orphan":
+        journal = state / "incidents.sqlite3-journal"
+        journal.write_bytes(b"synthetic journal")
+        journal.chmod(0o600)
+    else:
+        (bundle / "manifest.json").unlink()
+    with pytest.raises(ValueError):
+        incidents.restore_history(
+            state,
+            backups,
+            bundle.name,
+            history_id=identity,
+            offline_confirmed=True,
+            reconciled=True,
+        )
+    assert not db.exists()
+    assert (state / "incidents.initialized").exists()
+
+
+def test_interrupted_incident_restore_keeps_operation_blocked(tmp_path, monkeypatch):
+    from integracao_bd_dominio import incidents
+
+    state = tmp_path / "receiver"
+    backups = tmp_path / "history-backups"
+    state.mkdir(mode=0o700)
+    backups.mkdir(mode=0o700)
+    identity = incidents.initialize_history(state)
+    bundle = incidents.backup_history(state, backups)
+    (state / "incidents.sqlite3").unlink()
+    (state / "incidents.initialized").unlink()
+
+    def fail(*args):
+        raise OSError("synthetic marker failure")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(incidents, "_publish_marker", fail)
+        with pytest.raises(OSError, match="synthetic"):
+            incidents.restore_history(
+                state,
+                backups,
+                bundle.name,
+                history_id=identity,
+                offline_confirmed=True,
+                reconciled=True,
+            )
+    assert (state / "incidents.sqlite3").exists()
+    with pytest.raises(ValueError, match="Metadados"):
+        incidents.pending_quarantines(state)
+    incidents.adopt_history(state, offline_confirmed=True, resume_identity=identity)
+    assert incidents.pending_quarantines(state) == []
