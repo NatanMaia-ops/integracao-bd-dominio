@@ -144,7 +144,25 @@ ReadWritePaths=/srv/ibd /var/lib/ibd /var/backups/ibd
 
 ## Retenção, backup e restauração
 
-O receptor mantém `incidents.sqlite3` no diretório de controle (no próprio inbox apenas no modo legado privado). O histórico registra o identificador, horário UTC, motivo, estados e metadados de identidade da entrada. O conteúdo do snapshot não é copiado para o histórico. Nomes fora do padrão são contabilizados para inspeção sem persistir o nome recebido. O banco experimental sem versão é migrado em uma transação para a versão 1. Linhas antigas são preservadas e não recebem uma intenção retroativa.
+O receptor exige `incidents.sqlite3` (esquema v2) e `incidents.initialized` no diretório de controle (no próprio inbox apenas no modo legado privado). O marcador e o SQLite compartilham um UUID do histórico. O histórico registra horário UTC, motivo, estados e metadados de identidade da entrada, sem copiar o conteúdo do snapshot. Nomes fora do padrão são contabilizados sem persistir o nome recebido. A importação, as consultas de incidentes e a retenção não criam nem migram o histórico. Um par ausente, incompatível ou inseguro bloqueia a operação antes de mover ou excluir entradas. Monitore o código de saída do receptor, pois a falha na abertura do histórico preserva o status anterior.
+
+### Provisionar e recuperar o histórico
+
+Execute como a conta importadora, com a mesma configuração do receptor e da manutenção. Os quatro comandos administrativos de incidentes adquirem o lock do receptor. Os caminhos abaixo são exemplos para ambiente autorizado.
+
+```bash
+python -B -m integracao_bd_dominio.maintenance init-incidents --inbox /srv/ibd/sftp/inbox
+python -B -m integracao_bd_dominio.maintenance adopt-incidents --inbox /srv/ibd/sftp/inbox --offline-confirmed
+python -B -m integracao_bd_dominio.maintenance backup-incidents --inbox /srv/ibd/sftp/inbox --backup-dir /var/backups/ibd-incidents
+python -B -m integracao_bd_dominio.maintenance restore-incidents --inbox /srv/ibd/sftp/inbox --backup-dir /var/backups/ibd-incidents --bundle "$IBD_INCIDENT_BUNDLE" --history-id "$IBD_INCIDENT_HISTORY_ID" --offline-confirmed --reconciled
+```
+
+- **Instalação nova:** use apenas `init-incidents`. Ele exige ausência de banco, auxiliares, marcador e vestígios como status ou quarentena. A operação confirma o banco e publica o marcador por último. Se houver vestígios de perda, interrompa e investigue. Um diretório vazio é condição técnica, não prova que nunca houve histórico.
+- **Histórico legado:** suspenda as entregas, o receptor e a manutenção e preserve uma cópia privada do banco e dos auxiliares antes de usar `adopt-incidents --offline-confirmed`. A adoção valida a integridade, aceita os esquemas legados reconhecidos e preserva as linhas. O SQLite pode recuperar um journal legítimo. Para completar uma publicação interrompida em v2, use também `--resume-identity UUID` somente após comprovar a origem e a atualidade do banco e reconciliar as evidências. O UUID fornecido deve coincidir com o do banco. Não use essa opção para encobrir perda do histórico.
+- **Backup independente:** mantenha um diretório privado já criado, separado do inbox e do controle. O comando gera um conjunto `incidents-<identificador>` com cópia consistente do SQLite e publica `manifest.json` por último. Guarde o conjunto completo e o UUID em armazenamento independente. A rotina de backup do painel não substitui esse backup. Um conjunto sem manifesto não é restaurável. A retenção dos conjuntos de incidentes é administrada separadamente.
+- **Restauração:** preserve os artefatos atuais e suspenda entregas, receptor e manutenção. Valide procedência e atualidade e compare as intenções do backup com o inbox e a quarentena, incluindo o período posterior à cópia. Informe o nome do conjunto em `IBD_INCIDENT_BUNDLE` e o UUID previamente verificado em `IBD_INCIDENT_HISTORY_ID`. Informe `--reconciled` apenas após essa conferência. O comando valida manifesto, SHA-256, integridade, esquema e UUID. O banco de destino precisa estar ausente, sem auxiliares órfãos. O operador deve preservar qualquer banco ou auxiliar remanescente fora dos nomes ativos antes de restaurar. Um marcador existente só é aceito se válido e correspondente. Se o marcador estiver ausente, ele será publicado por último, com o UUID restaurado.
+
+Sem backup confiável ou evidência suficiente de reconciliação, mantenha a retenção e a recepção suspensas. Um backup antigo pode ter o mesmo UUID. A ausência de journal é normal após um fechamento limpo e o par banco–marcador não detecta a remoção de um journal necessário. No Windows, confira as ACLs do controle, do backup e dos ancestrais no laboratório.
 
 Antes de mover um arquivo rejeitado, o receptor confirma no histórico a intenção e o nome exato da quarentena. Na retomada, sob o lock do receptor, só repete a movimentação se a origem ainda corresponder à intenção e o destino estiver ausente. Só confirma uma movimentação quando a origem está ausente e o destino planejado tem a identidade esperada. Divergências ficam pendentes de inspeção e os caminhos associados ficam protegidos da importação ou retenção automática. Entradas não regulares detectadas antes da movimentação ficam no inbox. A confirmação de quarentena mantém a resolução do incidente pendente.
 

@@ -36,6 +36,8 @@ python -B -m pytest -q -rs -p no:cacheprovider --basetemp "$ibd_h24_tmp/pytest" 
 
 Os cenários de encerramento usam subprocessos que saem sem executar a limpeza do Python, em pontos controlados. O cenário de commit mantém uma conexão leitora durante a confirmação, verifica a falha SQLite e repete a operação após liberar a leitura. Os testes de journal verificam a reversão de alterações não confirmadas e preservam um journal com permissões inseguras até a revisão.
 
+O histórico em esquema v2 exige provisionamento explícito. Confira os comandos de inicialização, adoção, backup e restauração em [Provisionar e recuperar o histórico](operacao-diaria.md#provisionar-e-recuperar-o-histórico). A habilitação do receptor em laboratório exige um par válido de banco e marcador. Os novos ensaios verificam que retirar o banco, o marcador ou ambos, ou fornecer um banco de outra identidade, interrompe a recepção e a retenção sem liberar reentregas. A execução histórica H.25 acima corresponde ao escopo registrado naquele marco. Para aceitar o esquema v2 entre três identidades, execute novamente o cenário de isolamento na VM autorizada.
+
 ## Três identidades
 
 **Exige autorização administrativa antes da preparação e execução.** Use uma VM Linux descartável, com um ambiente Python instalado a partir do checkout sob teste. O executável, as dependências e os caminhos ancestrais do ambiente Python precisam ser legíveis e executáveis pelos três UIDs, sem acesso de escrita para eles. O teste lança cada processo com UID, GID primário e grupos suplementares da respectiva conta. Não use contas existentes de produção.
