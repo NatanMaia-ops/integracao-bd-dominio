@@ -73,6 +73,7 @@ def _crash(code, *args):
 def _inbox(tmp_path):
     inbox = tmp_path / "inbox"
     inbox.mkdir(mode=0o700)
+    incidents.initialize_history(inbox)
     source = inbox / f"{uuid4()}.snapshot.json"
     source.write_bytes(b"synthetic invalid")
     source.chmod(0o600)
@@ -118,6 +119,7 @@ def test_orphan_recovery_marker_requires_operator(tmp_path):
 
 
 def test_real_hot_journal_rolls_back_and_history_remains_writable(tmp_path):
+    incidents.initialize_history(tmp_path)
     event = incidents.record_incident(
         tmp_path,
         file_name=f"{uuid4()}.snapshot.json",

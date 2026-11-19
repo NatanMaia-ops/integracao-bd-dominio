@@ -643,9 +643,9 @@ def _record_inspection(path, layout, info):
     )
 
 
-def _recover_quarantines(layout, counters):
+def _recover_quarantines(layout, counters, pending):
     blocked = set()
-    for incident in incidents.pending_quarantines(layout.control):
+    for incident in pending:
         name = incident["file_name"]
         if not incidents.is_snapshot_name(name):
             raise ValueError("Nome de snapshot inválido no histórico")
@@ -709,8 +709,11 @@ def import_inbox(inbox_directory, database):
     with exclusive_run(layout.control, "receiver"):
         imported = 0
         counters = {"rejected": 0, "inspection": 0}
+        # Preserve o status anterior quando o histórico não pode ser aberto.
+        # Em especial, uma tentativa antes do provisionamento não deixa vestígios.
+        pending = incidents.pending_quarantines(layout.control)
         try:
-            blocked = _recover_quarantines(layout, counters)
+            blocked = _recover_quarantines(layout, counters, pending)
             candidates = []
             for path in sorted(layout.inbox.glob("*.snapshot.json")):
                 if path.name in blocked:

@@ -3,6 +3,8 @@ from uuid import uuid4
 import pytest
 
 from integracao_bd_dominio.incidents import (
+    adopt_history,
+    initialize_history,
     list_pending_incidents,
     record_incident,
 )
@@ -13,6 +15,7 @@ def test_incident_persists_between_connections(tmp_path):
     state.mkdir(mode=0o700)
     state.chmod(0o700)
 
+    initialize_history(state)
     filename = f"{uuid4()}.snapshot.json"
 
     event_id = record_incident(
@@ -88,6 +91,7 @@ def test_multiple_incidents_persist(tmp_path):
     state.mkdir(mode=0o700)
     state.chmod(0o700)
 
+    initialize_history(state)
     first = record_incident(
         state,
         event_type="rejected",
@@ -253,13 +257,9 @@ def test_initialization_failure_closes_connection(tmp_path, monkeypatch):
         sqlite3.OperationalError,
         match="falha sintetica de inicializacao",
     ):
-        incidents.record_incident(
-            state,
-            event_type="rejected",
-            file_name=f"{uuid4()}.snapshot.json",
-            reason_code="invalid_snapshot",
-        )
+        incidents.initialize_history(state)
 
+    assert not list(state.iterdir())
     connection.close.assert_called_once_with()
     connection.commit.assert_not_called()
 
@@ -279,7 +279,8 @@ def test_initialization_commit_failure_closes_connection(tmp_path, monkeypatch):
         state.chmod(0o700)
 
     connection = MagicMock()
-    connection.execute.return_value.fetchone.side_effect = [("delete",), (0,)]
+    connection.execute.return_value.fetchone.return_value = ("delete",)
+    monkeypatch.setattr(incidents, "_migrate", Mock(return_value=str(uuid4())))
     connection.__exit__.side_effect = sqlite3.OperationalError(
         "falha sintetica no commit"
     )
@@ -291,14 +292,10 @@ def test_initialization_commit_failure_closes_connection(tmp_path, monkeypatch):
     )
 
     with pytest.raises(sqlite3.OperationalError, match="falha sintetica no commit"):
-        incidents.record_incident(
-            state,
-            event_type="rejected",
-            file_name=f"{uuid4()}.snapshot.json",
-            reason_code="invalid_snapshot",
-        )
+        incidents.initialize_history(state)
 
     connection.__exit__.assert_called_once_with(None, None, None)
+    assert not list(state.iterdir())
     connection.close.assert_called_once_with()
 
 
@@ -311,6 +308,7 @@ def test_new_rejection_starts_with_pending_quarantine(tmp_path):
     if os.name != "nt":
         state.chmod(0o700)
 
+    initialize_history(state)
     event_id = record_incident(
         state,
         event_type="rejected",
@@ -335,6 +333,7 @@ def test_inspection_required_does_not_schedule_quarantine(tmp_path):
     if os.name != "nt":
         state.chmod(0o700)
 
+    initialize_history(state)
     event_id = record_incident(
         state,
         event_type="inspection_required",
@@ -361,6 +360,7 @@ def test_confirm_quarantine_preserves_pending_resolution(tmp_path):
     if os.name != "nt":
         state.chmod(0o700)
 
+    initialize_history(state)
     event_id = record_incident(
         state,
         event_type="rejected",
@@ -390,6 +390,7 @@ def test_confirm_quarantine_rejects_unknown_id(tmp_path):
     if os.name != "nt":
         state.chmod(0o700)
 
+    initialize_history(state)
     with pytest.raises(ValueError, match="inexistente ou transição"):
         confirm_quarantine(state, event_id=str(uuid4()))
 
@@ -438,6 +439,7 @@ def test_confirm_quarantine_rejects_inspection_required(tmp_path):
     if os.name != "nt":
         state.chmod(0o700)
 
+    initialize_history(state)
     event_id = record_incident(
         state,
         event_type="inspection_required",
@@ -464,6 +466,7 @@ def test_confirm_quarantine_rejects_repeated_confirmation(tmp_path):
     if os.name != "nt":
         state.chmod(0o700)
 
+    initialize_history(state)
     event_id = record_incident(
         state,
         event_type="rejected",
@@ -514,13 +517,16 @@ def test_migrates_unversioned_history_without_inventing_evidence(tmp_path):
 
     from integracao_bd_dominio.incidents import pending_quarantines
 
+    with pytest.raises(ValueError):
+        pending_quarantines(tmp_path)
+    adopt_history(tmp_path, offline_confirmed=True)
     assert pending_quarantines(tmp_path) == []
     [row] = list_pending_incidents(tmp_path)
     assert row["event_id"] == event
     assert row["destination"] is None
     assert row["quarantine_status"] == "pending"
     with closing(sqlite3.connect(db)) as connection:
-        assert connection.execute("PRAGMA user_version").fetchone() == (1,)
+        assert connection.execute("PRAGMA user_version").fetchone() == (2,)
 
 
 @pytest.mark.parametrize("suffix", ["-journal", "-wal", "-shm"])
@@ -562,6 +568,7 @@ def test_database_replacement_detected_before_initialization(tmp_path, monkeypat
 
     from integracao_bd_dominio import incidents
 
+    initialize_history(tmp_path)
     db = tmp_path / "incidents.sqlite3"
     other = tmp_path / "replacement"
     other.write_bytes(b"synthetic")
@@ -587,6 +594,7 @@ def test_receiver_recovers_after_history_failure(tmp_path, monkeypatch, boundary
 
     inbox = tmp_path / "inbox"
     inbox.mkdir(mode=0o700)
+    initialize_history(inbox)
     source = inbox / f"{uuid4()}.snapshot.json"
     source.write_bytes(b"synthetic invalid")
     source.chmod(0o600)
@@ -630,6 +638,7 @@ def test_receiver_keeps_ambiguous_intention_pending(tmp_path, monkeypatch, scena
 
     inbox = tmp_path / "inbox"
     inbox.mkdir(mode=0o700)
+    initialize_history(inbox)
     source = inbox / f"{uuid4()}.snapshot.json"
     source.write_bytes(b"synthetic invalid")
     source.chmod(0o600)
@@ -679,6 +688,7 @@ def test_nonregular_incident_is_deduplicated_and_never_read(tmp_path, monkeypatc
 
     inbox = tmp_path / "inbox"
     inbox.mkdir(mode=0o700)
+    initialize_history(inbox)
     entry = inbox / f"{uuid4()}.snapshot.json"
     entry.mkdir()
     original_open = sync.os.open
@@ -694,3 +704,198 @@ def test_nonregular_incident_is_deduplicated_and_never_read(tmp_path, monkeypatc
     assert row["quarantine_status"] == "not_applicable"
     assert row["destination"] is None
     assert entry.is_dir()
+
+
+def test_operational_open_does_not_initialize(tmp_path):
+    from integracao_bd_dominio import incidents, maintenance, sync
+
+    state = tmp_path / "inbox"
+    backups = tmp_path / "backups"
+    state.mkdir(mode=0o700)
+    backups.mkdir(mode=0o700)
+    db = tmp_path / "panel.sqlite3"
+    for action in (
+        lambda: incidents.list_pending_incidents(state),
+        lambda: incidents.pending_quarantines(state),
+        lambda: sync.import_inbox(state, db),
+        lambda: maintenance.prune_files(state, db, backups),
+        lambda: record_incident(
+            state,
+            file_name=f"{uuid4()}.snapshot.json",
+            event_type="inspection_required",
+            reason_code="unsafe_entry",
+        ),
+    ):
+        with pytest.raises(ValueError, match="Banco de incidentes ausente"):
+            action()
+    assert not list(state.iterdir())
+    assert not db.exists()
+    identity = initialize_history(state)
+    assert incidents.pending_quarantines(state) == []
+    assert (state / "incidents.initialized").read_text().find(identity) >= 0
+    assert not (state / "incidents.sqlite3-journal").exists()
+    with pytest.raises(ValueError, match="já tem artefatos"):
+        initialize_history(state)
+
+
+def test_interrupted_initialization_requires_explicit_resume(tmp_path, monkeypatch):
+    import json
+    import sqlite3
+    from contextlib import closing
+
+    from integracao_bd_dominio import incidents
+
+    def interrupted(*args):
+        raise OSError("synthetic marker publication failure")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(incidents, "_publish_marker", interrupted)
+        with pytest.raises(OSError):
+            initialize_history(tmp_path)
+    db = tmp_path / "incidents.sqlite3"
+    assert db.is_file()
+    assert not (tmp_path / "incidents.initialized").exists()
+    with pytest.raises(ValueError, match="Metadados"):
+        list_pending_incidents(tmp_path)
+    with pytest.raises(ValueError, match="Esquema legado"):
+        adopt_history(tmp_path, offline_confirmed=True)
+    with closing(sqlite3.connect(db)) as connection:
+        identity = connection.execute(
+            "SELECT history_id FROM incident_history_meta"
+        ).fetchone()[0]
+    with pytest.raises(ValueError, match="diverge"):
+        adopt_history(tmp_path, offline_confirmed=True, resume_identity=str(uuid4()))
+    adopt_history(tmp_path, offline_confirmed=True, resume_identity=identity)
+    assert (
+        json.loads((tmp_path / "incidents.initialized").read_text())["history_id"]
+        == identity
+    )
+    assert list_pending_incidents(tmp_path) == []
+
+
+def test_adopts_version_one_without_changing_pending_plan(tmp_path):
+    import sqlite3
+    from contextlib import closing
+
+    from integracao_bd_dominio import incidents
+
+    initialize_history(tmp_path)
+    record_incident(
+        tmp_path,
+        file_name=f"{uuid4()}.snapshot.json",
+        event_type="rejected",
+        reason_code="invalid_snapshot",
+        entry_identity="synthetic-entry",
+        rename_identity="synthetic-destination",
+    )
+    expected = incidents.pending_quarantines(tmp_path)
+    (tmp_path / "incidents.initialized").unlink()
+    with (
+        closing(sqlite3.connect(tmp_path / "incidents.sqlite3")) as connection,
+        connection,
+    ):
+        connection.execute("DROP TABLE incident_history_meta")
+        connection.execute("PRAGMA user_version = 1")
+    adopt_history(tmp_path, offline_confirmed=True)
+    assert incidents.pending_quarantines(tmp_path) == expected
+
+
+@pytest.mark.parametrize("stage", ["before", "after"])
+@pytest.mark.parametrize(
+    "loss", ["database", "marker", "both", "other", "empty", "corrupt"]
+)
+def test_lost_history_blocks_recovery_redelivery_and_retention(
+    tmp_path, monkeypatch, stage, loss
+):
+    import json
+    import os
+    from datetime import UTC, datetime, timedelta
+
+    from integracao_bd_dominio import incidents, maintenance, sync
+    from integracao_bd_dominio.snapshots import import_snapshot, load_snapshot
+
+    inbox = tmp_path / "inbox"
+    backups = tmp_path / "backups"
+    inbox.mkdir(mode=0o700)
+    backups.mkdir(mode=0o700)
+    initialize_history(inbox)
+    db = tmp_path / "panel.sqlite3"
+    snapshot = {
+        "snapshot_id": str(uuid4()),
+        "version": 1,
+        "generated_at": (datetime.now(UTC) - timedelta(days=1)).isoformat(),
+        "companies": [{"codi_emp": 1, "nome_emp": "Sintetica"}],
+        "employees": [],
+        "vacations": [],
+        "certificates": [],
+    }
+    import_snapshot(db, snapshot)
+    redelivery = {
+        **snapshot,
+        "snapshot_id": str(uuid4()),
+        "generated_at": datetime.now(UTC).isoformat(),
+    }
+    source = inbox / f"{redelivery['snapshot_id']}.snapshot.json"
+    source.write_bytes(b"synthetic invalid")
+    source.chmod(0o600)
+    os.utime(source, (1, 1))
+
+    def interrupt(*args, **kwargs):
+        raise OSError("synthetic interruption")
+
+    with monkeypatch.context() as patch:
+        if stage == "before":
+            patch.setattr(sync, "_quarantine", interrupt)
+        else:
+            patch.setattr(incidents, "confirm_quarantine", interrupt)
+        with pytest.raises(OSError, match="interruption"):
+            sync.import_inbox(inbox, db)
+    [pending] = incidents.pending_quarantines(inbox)
+    destination = inbox / ".quarantine" / pending["destination"]
+    assert destination.exists() == (stage == "after")
+    if stage == "after":
+        source.write_text(json.dumps(redelivery))
+        source.chmod(0o600)
+    history = inbox / "incidents.sqlite3"
+    marker = inbox / "incidents.initialized"
+    if loss in {"database", "both"}:
+        history.unlink()
+    if loss in {"marker", "both"}:
+        marker.unlink()
+    if loss == "other":
+        other = tmp_path / "other"
+        other.mkdir(mode=0o700)
+        initialize_history(other)
+        (other / history.name).replace(history)
+    if loss in {"empty", "corrupt"}:
+        history.write_bytes(b"" if loss == "empty" else b"synthetic corruption")
+    bytes_before = {
+        path: path.read_bytes() if path.exists() else None
+        for path in (history, marker, source, destination)
+    }
+    for action in (
+        lambda: sync.import_inbox(inbox, db),
+        lambda: maintenance.prune_files(inbox, db, backups),
+    ):
+        import sqlite3
+
+        with pytest.raises((ValueError, sqlite3.DatabaseError)):
+            action()
+        assert {
+            path: path.read_bytes() if path.exists() else None for path in bytes_before
+        } == bytes_before
+        assert load_snapshot(db)["snapshot_id"] == snapshot["snapshot_id"]
+
+
+def test_provision_rejects_orphan_journal_and_prior_receiver_evidence(tmp_path):
+    journal = tmp_path / "incidents.sqlite3-journal"
+    journal.write_bytes(b"synthetic")
+    journal.chmod(0o600)
+    with pytest.raises(ValueError, match="sem banco"):
+        initialize_history(tmp_path)
+    assert journal.read_bytes() == b"synthetic"
+    journal.unlink()
+    (tmp_path / ".quarantine").mkdir()
+    with pytest.raises(ValueError, match="vestígios"):
+        initialize_history(tmp_path)
+    assert not (tmp_path / "incidents.sqlite3").exists()

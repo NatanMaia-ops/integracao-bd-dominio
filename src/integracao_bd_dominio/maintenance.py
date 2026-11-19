@@ -13,7 +13,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from uuid import uuid4
 
-from integracao_bd_dominio.incidents import pending_quarantines
+from integracao_bd_dominio import incidents
 from integracao_bd_dominio.snapshots import (
     _sqlite_read_gid,
     apply_sqlite_permissions,
@@ -362,7 +362,7 @@ def prune_files(
     if layout.shared:
         owners.add(layout.file_uid)
     with exclusive_run(layout.control, "receiver"), exclusive_run(backups, "backup"):
-        pending = pending_quarantines(layout.control)
+        pending = incidents.pending_quarantines(layout.control)
         pending_names = {item["file_name"] for item in pending}
         pending_destinations = {item["destination"] for item in pending}
         expired_backups = _backup_prune_candidates(backups, policy)
@@ -421,6 +421,45 @@ def prune_files(
     return counts
 
 
+def _incident_backup_directory(layout, value):
+    directory = _backup_directory(value)
+    for operational in (layout.control, layout.inbox):
+        if (
+            directory == operational
+            or directory in operational.parents
+            or operational in directory.parents
+        ):
+            raise ValueError("O backup de incidentes exige diretório separado")
+    return directory
+
+
+def _manage_incidents(args):
+    layout = receiver_layout(args.inbox)
+    with exclusive_run(layout.control, "receiver"):
+        if args.command == "init-incidents":
+            incidents.initialize_history(layout.control)
+        elif args.command == "adopt-incidents":
+            incidents.adopt_history(
+                layout.control,
+                offline_confirmed=args.offline_confirmed,
+                resume_identity=args.resume_identity,
+            )
+        elif args.command == "backup-incidents":
+            directory = _incident_backup_directory(layout, args.backup_dir)
+            bundle = incidents.backup_history(layout.control, directory)
+            print(f"Conjunto de incidentes: {bundle.name}")
+        else:
+            directory = _incident_backup_directory(layout, args.backup_dir)
+            incidents.restore_history(
+                layout.control,
+                directory,
+                args.bundle,
+                history_id=args.history_id,
+                offline_confirmed=args.offline_confirmed,
+                reconciled=args.reconciled,
+            )
+
+
 def main():
     parser = argparse.ArgumentParser(description="Manutenção local do IBD-5")
     command = parser.add_subparsers(dest="command", required=True)
@@ -438,6 +477,26 @@ def main():
     restore.add_argument("--backup-dir", required=True)
     restore.add_argument("--inbox", required=True)
     restore.add_argument("--offline-confirmed", action="store_true")
+    init_history = command.add_parser("init-incidents")
+    init_history.add_argument("--inbox", required=True)
+    adopt_history = command.add_parser("adopt-incidents")
+    adopt_history.add_argument("--inbox", required=True)
+    adopt_history.add_argument(
+        "--offline-confirmed", action="store_true", required=True
+    )
+    adopt_history.add_argument("--resume-identity")
+    backup_history = command.add_parser("backup-incidents")
+    backup_history.add_argument("--inbox", required=True)
+    backup_history.add_argument("--backup-dir", required=True)
+    restore_history = command.add_parser("restore-incidents")
+    restore_history.add_argument("--inbox", required=True)
+    restore_history.add_argument("--backup-dir", required=True)
+    restore_history.add_argument("--bundle", required=True)
+    restore_history.add_argument("--history-id", required=True)
+    restore_history.add_argument(
+        "--offline-confirmed", action="store_true", required=True
+    )
+    restore_history.add_argument("--reconciled", action="store_true", required=True)
     args = parser.parse_args()
     try:
         if args.command == "backup":
@@ -454,7 +513,7 @@ def main():
                 "Retenção concluída: "
                 + ", ".join(f"{key}={value}" for key, value in counts.items())
             )
-        else:
+        elif args.command == "restore":
             restore_sqlite(
                 args.backup_file,
                 args.database,
@@ -463,6 +522,9 @@ def main():
                 offline_confirmed=args.offline_confirmed,
             )
             print("Restauração concluída; valide o painel antes de reiniciar serviços.")
+        else:
+            _manage_incidents(args)
+            print("Operação administrativa de incidentes concluída.")
     except Exception:  # noqa: BLE001 - mensagens SQLite podem conter dados privados
         raise SystemExit(
             "Manutenção falhou; dados anteriores preservados quando possível."

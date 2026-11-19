@@ -16,6 +16,7 @@ from uuid import uuid4
 import pytest
 
 from integracao_bd_dominio import maintenance, sync
+from integracao_bd_dominio.incidents import initialize_history
 from integracao_bd_dominio.snapshots import import_snapshot, load_snapshot
 
 POSIX = os.name != "nt"
@@ -75,6 +76,7 @@ def age(path, days):
 def legacy_with_state(tmp_path, monkeypatch):
     inbox = private_dir(tmp_path / "inbox")
     state = private_dir(tmp_path / "receiver")
+    initialize_history(state)
     monkeypatch.setenv("IBD_RECEIVER_STATE_DIR", str(state))
     return inbox, state, tmp_path / "panel.sqlite3"
 
@@ -84,6 +86,7 @@ def legacy_with_state(tmp_path, monkeypatch):
 
 def test_default_layout_keeps_controls_in_inbox(tmp_path):
     inbox = private_dir(tmp_path / "inbox")
+    initialize_history(inbox)
     layout = sync.receiver_layout(inbox)
     assert layout.control == layout.inbox == inbox.resolve()
     assert not layout.shared
@@ -440,6 +443,7 @@ def shared(tmp_path, monkeypatch):
     monkeypatch.setattr(os, "getgroups", lambda: [*real_groups, gid])
     monkeypatch.setenv("IBD_INBOX_SENDER_UID", str(sender))
     monkeypatch.setenv("IBD_INBOX_SHARED_GID", str(gid))
+    initialize_history(state)
     monkeypatch.setenv("IBD_RECEIVER_STATE_DIR", str(state))
 
     class Shared:
@@ -909,6 +913,11 @@ def test_kernel_isolation_between_sftp_importer_and_panel():
         def importer_cli(*args):
             return run(importer, ["-B", "-m", *args], check=False)
 
+        result = importer_cli(
+            "integracao_bd_dominio.maintenance", "init-incidents", "--inbox", str(inbox)
+        )
+        assert result.returncode == 0, result.stderr
+
         first = sample(generated_at=datetime.now(UTC) - timedelta(days=2))
         delivered = upload(first)
         info = delivered.stat()
@@ -992,7 +1001,12 @@ def test_kernel_isolation_between_sftp_importer_and_panel():
         assert not hostile.is_symlink()
         assert any(p.is_symlink() for p in (receiver / ".quarantine").iterdir())
         history = receiver / "incidents.sqlite3"
+        marker = receiver / "incidents.initialized"
         assert (history.stat().st_uid, stat.S_IMODE(history.stat().st_mode)) == (
+            importer.pw_uid,
+            0o600,
+        )
+        assert (marker.stat().st_uid, stat.S_IMODE(marker.stat().st_mode)) == (
             importer.pw_uid,
             0o600,
         )
@@ -1018,8 +1032,15 @@ def test_kernel_isolation_between_sftp_importer_and_panel():
                 {
                     "ler_historico": f"open({str(history)!r}, 'rb')",
                     "escrever_historico": f"os.open({str(history)!r}, os.O_RDWR)",
+                    "ler_marcador": f"open({str(marker)!r}, 'rb')",
+                    "escrever_marcador": f"os.open({str(marker)!r}, os.O_RDWR)",
                 },
-            ) == {"ler_historico": "denied", "escrever_historico": "denied"}
+            ) == {
+                "ler_historico": "denied",
+                "escrever_historico": "denied",
+                "ler_marcador": "denied",
+                "escrever_marcador": "denied",
+            }
         run(
             web,
             [

@@ -9,6 +9,7 @@ import pytest
 
 from integracao_bd_dominio import sync
 from integracao_bd_dominio.extractor import write_snapshot
+from integracao_bd_dominio.incidents import initialize_history
 from integracao_bd_dominio.snapshots import load_snapshot
 from integracao_bd_dominio.stored_data import StoredSource
 
@@ -166,6 +167,7 @@ def test_sender_lock_failure_status_and_no_personal_log(tmp_path, monkeypatch):
 def test_receiver_valid_duplicate_partial_old_and_failure(tmp_path):
     inbox = tmp_path / "inbox"
     inbox.mkdir(mode=0o700)
+    initialize_history(inbox)
     db = tmp_path / "panel.sqlite3"
     first = sample(generated_at=(datetime.now(UTC) - timedelta(days=1)).isoformat())
     write_snapshot(first, inbox)
@@ -199,6 +201,7 @@ def test_sender_to_receiver_fictional_flow(tmp_path, monkeypatch):
     inbox = tmp_path / "inbox"
     out.mkdir()
     inbox.mkdir(mode=0o700)
+    initialize_history(inbox)
     data = sample()
     monkeypatch.setattr(sync, "extract_snapshot", lambda _: data)
 
