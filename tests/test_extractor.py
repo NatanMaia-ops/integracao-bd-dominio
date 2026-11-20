@@ -9,7 +9,8 @@ import pytest
 from fastapi.testclient import TestClient
 
 from integracao_bd_dominio import extractor, sender
-from integracao_bd_dominio.config import DatabaseConfig
+from integracao_bd_dominio.config import DatabaseConfig, RemoteDatabaseConfig
+from integracao_bd_dominio.database import open_connection
 from integracao_bd_dominio.snapshots import (
     import_snapshot,
     load_snapshot,
@@ -87,13 +88,27 @@ def simulated(monkeypatch):
 
 
 @pytest.fixture
-def offline_sender(simulated, tmp_path):
+def offline_sender(simulated, tmp_path, monkeypatch):
     """Mantém o fluxo operacional real, substituindo somente ODBC e transporte."""
     output = tmp_path / "output"
     output.mkdir(mode=0o700)
+    local = DatabaseConfig("synthetic", "synthetic", "SQL Anywhere 17")
+    monkeypatch.setattr(
+        sender,
+        "open_remote_connection",
+        lambda config, *, connect_fn: open_connection(local, connect_fn),
+    )
     settings = sender.SenderSettings(
-        database=DatabaseConfig(
-            "synthetic", "synthetic", "unused", "synthetic", "fake", "localhost"
+        database=RemoteDatabaseConfig(
+            DatabaseConfig(
+                "synthetic",
+                "synthetic",
+                "SQL Anywhere 17",
+                "synthetic",
+                "fake",
+                "localhost",
+            ),
+            2638,
         ),
         output_directory=output,
         sftp_host="example.invalid",

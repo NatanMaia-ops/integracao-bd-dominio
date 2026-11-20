@@ -1,6 +1,7 @@
 """Orquestração local de envio e importação, sem abrir conexões por si só."""
 
 import argparse
+import ctypes
 import errno
 import json
 import os
@@ -10,11 +11,13 @@ import sqlite3
 import stat
 import subprocess
 import tempfile
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
+from ctypes import wintypes
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Protocol
+from uuid import UUID
 
 from integracao_bd_dominio import incidents
 from integracao_bd_dominio.extractor import extract_snapshot, write_snapshot
@@ -317,12 +320,12 @@ def _recover_stale_lock(path):
 
 
 @contextmanager
-def exclusive_run(directory, name):
+def exclusive_run(directory, name, *, recover_stale=True):
     path = _private_directory(directory) / f".{name}.lock"
     try:
         descriptor = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
     except FileExistsError as error:
-        if not _recover_stale_lock(path):
+        if not recover_stale or not _recover_stale_lock(path):
             raise RuntimeError("Execução simultânea bloqueada") from error
         descriptor = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
     try:
@@ -365,6 +368,92 @@ def _status(
             temporary.unlink(missing_ok=True)
 
 
+class SFTPTransportError(RuntimeError):
+    """Códigos seguros para diagnóstico, sem saída ou argumentos do OpenSSH."""
+
+    def __init__(self, stage, code=None):
+        super().__init__("Falha de transporte SFTP")
+        self.stage = stage
+        self.code = code
+
+
+def _known_program_data():
+    shell = ctypes.WinDLL("shell32", winmode=0x800)
+    ole = ctypes.WinDLL("ole32", winmode=0x800)
+    initialize = ole.CoInitializeEx
+    initialize.argtypes = (ctypes.c_void_p, wintypes.DWORD)
+    initialize.restype = wintypes.LONG
+    uninitialize = ole.CoUninitialize
+    uninitialize.argtypes = ()
+    uninitialize.restype = None
+    release = ole.CoTaskMemFree
+    release.argtypes = (ctypes.c_void_p,)
+    release.restype = None
+    get_path = shell.SHGetKnownFolderPath
+    get_path.argtypes = (
+        ctypes.c_void_p,
+        wintypes.DWORD,
+        wintypes.HANDLE,
+        ctypes.POINTER(ctypes.c_void_p),
+    )
+    get_path.restype = wintypes.LONG
+    folder_id = ctypes.create_string_buffer(
+        UUID("62AB5D82-FDC1-4DC3-A9DD-070D1D495D97").bytes_le
+    )
+    value = ctypes.c_void_p()
+    status = initialize(None, 2)  # COINIT_APARTMENTTHREADED
+    # RPC_E_CHANGED_MODE indica um thread já inicializado em outro apartamento.
+    if status < 0 and status & 0xFFFFFFFF != 0x80010106:
+        raise SFTPTransportError("environment")
+    try:
+        # KF_FLAG_DONT_VERIFY: valide a string antes de acessar o caminho retornado.
+        if (
+            get_path(folder_id, 0x4000, None, ctypes.byref(value)) != 0
+            or not value.value
+        ):
+            raise SFTPTransportError("environment")
+        return ctypes.wstring_at(value)
+    finally:
+        if value.value:
+            release(value)
+        if status >= 0:
+            uninitialize()
+
+
+def _windows_program_data():
+    kernel = ctypes.WinDLL("kernel32", winmode=0x800)
+    system = kernel.GetSystemWindowsDirectoryW
+    system.argtypes = (wintypes.LPWSTR, wintypes.UINT)
+    system.restype = wintypes.UINT
+    windows = ctypes.create_unicode_buffer(32768)
+    if not 0 < system(windows, len(windows)) < len(windows):
+        raise SFTPTransportError("environment")
+    drive = Path(windows.value).anchor
+    if not re.fullmatch(r"[A-Za-z]:\\", drive):
+        raise SFTPTransportError("environment")
+    expected = Path(drive) / "ProgramData"
+    if _known_program_data().casefold() != str(expected).casefold():
+        raise SFTPTransportError("environment")
+
+    drive_type = kernel.GetDriveTypeW
+    drive_type.argtypes = (wintypes.LPCWSTR,)
+    drive_type.restype = wintypes.UINT
+    attributes = kernel.GetFileAttributesW
+    attributes.argtypes = (wintypes.LPCWSTR,)
+    attributes.restype = wintypes.DWORD
+    if drive_type(drive) != 3:  # DRIVE_FIXED
+        raise SFTPTransportError("environment")
+    for path in (drive, str(expected)):
+        flags = attributes(path)
+        if (
+            flags == 0xFFFFFFFF
+            or flags & stat.FILE_ATTRIBUTE_REPARSE_POINT
+            or not flags & stat.FILE_ATTRIBUTE_DIRECTORY
+        ):
+            raise SFTPTransportError("environment")
+    return str(expected)
+
+
 class SFTPTransport:
     """Usa o cliente OpenSSH com chave e known_hosts explícitos."""
 
@@ -378,6 +467,7 @@ class SFTPTransport:
         known_hosts,
         remote_directory,
         executable="sftp",
+        isolated_ssh=False,
     ):
         if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.-]*", host) or not re.fullmatch(
             r"[A-Za-z_][A-Za-z0-9_-]*", user
@@ -406,6 +496,7 @@ class SFTPTransport:
             remote_directory.rstrip("/"),
             executable,
         )
+        self.isolated_ssh = isolated_ssh
 
     def send(self, local_file: Path, snapshot_id: str) -> None:
         if (
@@ -421,9 +512,35 @@ class SFTPTransport:
         remote_final = f"{self.remote_directory}/{local_file.name}"
         remote_temporary = f"{remote_final}.part"
         # A opção -b usa stdin; sem shell e sem interpolação de credenciais.
-        batch = f'put "{local_file}" "{remote_temporary}"\nrename "{remote_temporary}" "{remote_final}"\n'
+        source = local_file.as_posix() if self.isolated_ssh else local_file
+        batch = f'put "{source}" "{remote_temporary}"\nrename "{remote_temporary}" "{remote_final}"\n'
+        known_hosts = (
+            f'"{self.known_hosts.as_posix()}"'
+            if self.isolated_ssh
+            else self.known_hosts
+        )
         command = [
             self.executable,
+            *(
+                [
+                    "-F",
+                    "none",
+                    "-S",
+                    str(
+                        Path(self.executable).with_name(
+                            "ssh.exe" if os.name == "nt" else "ssh"
+                        )
+                    ),
+                    "-o",
+                    "GlobalKnownHostsFile=none",
+                    "-o",
+                    "IdentityAgent=none",
+                    "-o",
+                    "PreferredAuthentications=publickey",
+                ]
+                if self.isolated_ssh
+                else []
+            ),
             "-b",
             "-",
             "-P",
@@ -437,9 +554,28 @@ class SFTPTransport:
             "-o",
             "StrictHostKeyChecking=yes",
             "-o",
-            f"UserKnownHostsFile={self.known_hosts}",
+            f"UserKnownHostsFile={known_hosts}",
             f"{self.user}@{self.host}",
         ]
+        process_options = {}
+        if self.isolated_ssh:
+            binary_directory = Path(self.executable).parent
+            if not binary_directory.is_absolute():
+                raise SFTPTransportError("environment")
+            environment = {"PATH": str(binary_directory)}
+            if os.name == "nt":
+                windows_directory = str(binary_directory.parent.parent)
+                try:
+                    environment.update(
+                        SystemRoot=windows_directory,
+                        WINDIR=windows_directory,
+                        ProgramData=_windows_program_data(),
+                    )
+                except OSError as error:
+                    raise SFTPTransportError(
+                        "environment", getattr(error, "winerror", None) or error.errno
+                    ) from None
+            process_options.update(cwd=binary_directory, env=environment, shell=False)
         try:
             result = subprocess.run(
                 command,
@@ -448,11 +584,16 @@ class SFTPTransport:
                 capture_output=True,
                 check=False,
                 timeout=300,
+                **process_options,
             )
-        except (OSError, subprocess.TimeoutExpired):
-            raise RuntimeError("Falha de transporte SFTP") from None
+        except subprocess.TimeoutExpired:
+            raise SFTPTransportError("timeout") from None
+        except OSError as error:
+            raise SFTPTransportError(
+                "os_error", getattr(error, "winerror", None) or error.errno
+            ) from None
         if result.returncode:
-            raise RuntimeError("Falha de transporte SFTP")
+            raise SFTPTransportError("exit", result.returncode)
 
 
 def _publish_and_send(snapshot, transport, output_directory):
@@ -511,11 +652,23 @@ def _sender_status(directory):
 
 
 def run_daily_sender(
-    connection_factory, transport: Transport, output_directory, *, extract
+    connection_factory,
+    transport: Transport,
+    output_directory,
+    *,
+    extract,
+    state_guard=nullcontext,
+    read_pending=read_snapshot_file,
+    recover_stale=True,
 ):
     """Executa uma carga por dia UTC e reenvia o arquivo de falha antes de extrair."""
     directory = _private_directory(output_directory)
-    with exclusive_run(directory, "sender"):
+    with (
+        exclusive_run(directory, "sender", recover_stale=recover_stale),
+        state_guard(directory) as proceed,
+    ):
+        if proceed is False:
+            return None
         previous = _sender_status(directory)
         if previous is not None:
             status, at = previous
@@ -526,7 +679,7 @@ def run_daily_sender(
                 if not re.fullmatch(r"[0-9a-f-]{36}", snapshot_id):
                     raise ValueError("Identificador pendente inválido")
                 path = directory / f"{snapshot_id}.snapshot.json"
-                data = read_snapshot_file(path)
+                data = read_pending(path)
                 if data["snapshot_id"] != snapshot_id:
                     raise ValueError("Snapshot pendente inválido")
                 try:

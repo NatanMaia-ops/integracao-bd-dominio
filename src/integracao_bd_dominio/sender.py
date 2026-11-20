@@ -4,9 +4,9 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 
-from integracao_bd_dominio.config import DatabaseConfig
+from integracao_bd_dominio.config import RemoteDatabaseConfig
 from integracao_bd_dominio.consistent import extract_consistently
-from integracao_bd_dominio.database import open_connection
+from integracao_bd_dominio.database import open_remote_connection
 from integracao_bd_dominio.extractor import extract_snapshot
 from integracao_bd_dominio.sync import (
     SFTPTransport,
@@ -24,7 +24,7 @@ def _required(name):
 
 @dataclass(frozen=True)
 class SenderSettings:
-    database: DatabaseConfig
+    database: RemoteDatabaseConfig
     output_directory: Path
     sftp_host: str
     sftp_user: str
@@ -39,16 +39,7 @@ class SenderSettings:
             raise ValueError("Conta de leitura ainda não verificada")
         if _required("IBD_DB_SNAPSHOT_ISOLATION_VERIFIED") != "yes":
             raise ValueError("Isolamento snapshot ainda não verificado")
-        database = DatabaseConfig.from_env()
-        if database.user is None or database.password is None or database.host is None:
-            raise ValueError("Credenciais e host ODBC explícitos são obrigatórios")
-        approved_database = (
-            _required("IBD_APPROVED_DB_SERVER"),
-            _required("IBD_APPROVED_DB_NAME"),
-            _required("IBD_APPROVED_DB_HOST"),
-        )
-        if (database.server, database.database, database.host) != approved_database:
-            raise ValueError("Origem ODBC não autorizada")
+        database = RemoteDatabaseConfig.from_env()
         host = _required("IBD_SFTP_HOST")
         user = _required("IBD_SFTP_USER")
         remote = _required("IBD_SFTP_REMOTE_DIRECTORY")
@@ -81,6 +72,9 @@ def run_sender(
     settings: SenderSettings, *, connect_fn=None, transport=None, extract_fn=None
 ):
     """Permite testes com conector e transporte injetados."""
+    connection_context = open_remote_connection(
+        settings.database, connect_fn=connect_fn
+    )
     if transport is None:
         transport = SFTPTransport(
             host=settings.sftp_host,
@@ -91,7 +85,7 @@ def run_sender(
             remote_directory=settings.remote_directory,
         )
     return run_daily_sender(
-        lambda: open_connection(settings.database, connect_fn=connect_fn),
+        lambda: connection_context,
         transport,
         settings.output_directory,
         extract=lambda connection: extract_consistently(

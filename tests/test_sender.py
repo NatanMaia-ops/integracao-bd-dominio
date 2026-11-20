@@ -1,6 +1,7 @@
 """Fluxo operacional simulado: nenhuma conexão ODBC ou SFTP real."""
 
 import json
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from unittest.mock import MagicMock
@@ -9,6 +10,8 @@ from uuid import uuid4
 import pytest
 
 from integracao_bd_dominio import sender, sync
+from integracao_bd_dominio.config import DatabaseConfig, RemoteDatabaseConfig
+from integracao_bd_dominio.database import open_connection
 
 
 def snapshot():
@@ -32,11 +35,12 @@ def snapshot():
 
 
 def settings(tmp_path):
-    from integracao_bd_dominio.config import DatabaseConfig
-
     return sender.SenderSettings(
-        database=DatabaseConfig(
-            "lab", "synthetic", "driver", "reader", "fake", "localhost"
+        database=RemoteDatabaseConfig(
+            DatabaseConfig(
+                "lab", "synthetic", "SQL Anywhere 17", "reader", "fake", "localhost"
+            ),
+            2638,
         ),
         output_directory=tmp_path,
         sftp_host="example.invalid",
@@ -48,7 +52,20 @@ def settings(tmp_path):
     )
 
 
-def test_daily_cli_extracts_once_and_closes_read_session(tmp_path):
+@pytest.fixture
+def simulate_database(monkeypatch):
+    @contextmanager
+    def open_simulated(config, *, connect_fn):
+        assert connect_fn is not None
+        with open_connection(
+            DatabaseConfig("lab", "synthetic", "SQL Anywhere 17"), connect_fn
+        ) as connection:
+            yield connection
+
+    monkeypatch.setattr(sender, "open_remote_connection", open_simulated)
+
+
+def test_daily_cli_extracts_once_and_closes_read_session(tmp_path, simulate_database):
     connection = MagicMock()
     connection.cursor.return_value.fetchone.return_value = ("snapshot",)
     connector = MagicMock(return_value=connection)
@@ -83,7 +100,9 @@ def test_daily_cli_extracts_once_and_closes_read_session(tmp_path):
     assert "Pessoa Sintética" not in (tmp_path / "sender.status.json").read_text()
 
 
-def test_failed_transfer_resends_same_file_without_new_query(tmp_path):
+def test_failed_transfer_resends_same_file_without_new_query(
+    tmp_path, simulate_database
+):
     connection = MagicMock()
     connection.cursor.return_value.fetchone.return_value = ("snapshot",)
     connector = MagicMock(return_value=connection)
@@ -110,7 +129,9 @@ def test_failed_transfer_resends_same_file_without_new_query(tmp_path):
     assert len(list(tmp_path.glob("*.snapshot.json"))) == 1
 
 
-def test_connection_failure_and_isolation_failure_close_resources(tmp_path):
+def test_connection_failure_and_isolation_failure_close_resources(
+    tmp_path, simulate_database
+):
     connector = MagicMock(side_effect=RuntimeError("secret=hidden"))
     with pytest.raises(RuntimeError):
         sender.run_sender(
@@ -130,7 +151,7 @@ def test_connection_failure_and_isolation_failure_close_resources(tmp_path):
     connection.close.assert_called_once()
 
 
-def test_sender_lock_blocks_concurrent_run(tmp_path):
+def test_sender_lock_blocks_concurrent_run(tmp_path, simulate_database):
     connector = MagicMock()
     with (
         sync.exclusive_run(tmp_path, "sender"),
@@ -142,21 +163,23 @@ def test_sender_lock_blocks_concurrent_run(tmp_path):
     connector.assert_not_called()
 
 
-def test_config_requires_approval_and_exact_destination(tmp_path, monkeypatch):
-    with pytest.raises(ValueError):
-        sender.SenderSettings.from_env()
+@pytest.fixture
+def approved_environment(tmp_path, monkeypatch):
     values = {
         "IBD_DB_READ_ONLY_VERIFIED": "yes",
         "IBD_DB_SNAPSHOT_ISOLATION_VERIFIED": "yes",
         "IBD_DB_SERVER": "lab",
         "IBD_DB_NAME": "synthetic",
-        "IBD_DB_DRIVER": "driver",
+        "IBD_DB_DRIVER": "SQL Anywhere 17",
         "IBD_DB_USER": "reader",
         "IBD_DB_PASSWORD": "fake",
         "IBD_DB_HOST": "localhost",
+        "IBD_DB_PORT": "2638",
         "IBD_APPROVED_DB_SERVER": "lab",
         "IBD_APPROVED_DB_NAME": "synthetic",
         "IBD_APPROVED_DB_HOST": "localhost",
+        "IBD_APPROVED_DB_PORT": "2638",
+        "IBD_APPROVED_DB_DRIVER": "SQL Anywhere 17",
         "IBD_SFTP_HOST": "example.invalid",
         "IBD_SFTP_USER": "ibd",
         "IBD_SFTP_REMOTE_DIRECTORY": "/private/inbox",
@@ -170,10 +193,63 @@ def test_config_requires_approval_and_exact_destination(tmp_path, monkeypatch):
     }
     for name, value in values.items():
         monkeypatch.setenv(name, value)
+
+
+def test_config_requires_exact_sftp_destination(approved_environment, monkeypatch):
     assert sender.SenderSettings.from_env().sftp_host == "example.invalid"
     monkeypatch.setenv("IBD_APPROVED_SFTP_HOST", "other.invalid")
     with pytest.raises(ValueError, match="não autorizado"):
         sender.SenderSettings.from_env()
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("HOST", "other.invalid"),
+        ("PORT", "2639"),
+        ("SERVER", "outro_servidor"),
+        ("NAME", "outro_banco"),
+        ("DRIVER", "outro driver"),
+    ],
+)
+def test_config_requires_exact_db_destination(
+    approved_environment, monkeypatch, field, value
+):
+    monkeypatch.setenv(f"IBD_APPROVED_DB_{field}", value)
+    with pytest.raises(ValueError, match="Origem ODBC não autorizada"):
+        sender.SenderSettings.from_env()
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "IBD_DB_HOST",
+        "IBD_DB_PORT",
+        "IBD_DB_USER",
+        "IBD_APPROVED_DB_DRIVER",
+        "IBD_DB_READ_ONLY_VERIFIED",
+        "IBD_DB_SNAPSHOT_ISOLATION_VERIFIED",
+    ],
+)
+def test_missing_remote_configuration_is_rejected(
+    approved_environment, monkeypatch, name
+):
+    monkeypatch.delenv(name)
+    with pytest.raises(ValueError):
+        sender.SenderSettings.from_env()
+
+
+def test_even_approved_settings_cannot_open_remote_or_start_sender(
+    approved_environment, tmp_path, monkeypatch
+):
+    connect = MagicMock()
+    pipeline = MagicMock()
+    monkeypatch.setattr(sender, "run_daily_sender", pipeline)
+    with pytest.raises(RuntimeError, match="política protegida ausente"):
+        sender.run_sender(sender.SenderSettings.from_env(), connect_fn=connect)
+    connect.assert_not_called()
+    pipeline.assert_not_called()
+    assert list(tmp_path.iterdir()) == []
 
 
 def test_cli_does_not_print_sensitive_exception(monkeypatch, capsys):
@@ -181,6 +257,7 @@ def test_cli_does_not_print_sensitive_exception(monkeypatch, capsys):
     monkeypatch.setattr(
         sender, "run_sender", MagicMock(side_effect=RuntimeError("PWD=secret"))
     )
-    with pytest.raises(SystemExit):
+    with pytest.raises(SystemExit) as error:
         sender.main()
-    assert "secret" not in capsys.readouterr().err
+    output = capsys.readouterr()
+    assert "secret" not in str(error.value) + output.err + output.out

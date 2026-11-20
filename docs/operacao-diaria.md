@@ -1,6 +1,13 @@
 # IBD-5: preparação da operação diária
 
-Este procedimento ainda depende de homologação da extração completa sob SNAPSHOT e da operação na VPS. As consultas já foram homologadas na cópia local; o diagnóstico relatado encontrou `SnapshotIsolationState = OFF`, portanto o envio operacional permanece bloqueado. Os exemplos não criam tarefas nem alteram permissões. Nunca coloque senha, chave SSH ou snapshot no repositório, na linha de comando ou no log.
+**O sender remoto permanece bloqueado. Mantenha o agendamento diário do Windows desativado.**
+Os controles TLS e de timeout foram exercitados somente offline. O cancelamento
+real e a limpeza da sessão ainda dependem do laboratório SAP. A extração
+completa sob SNAPSHOT também depende de homologação. O diagnóstico relatado
+para a cópia local encontrou `SnapshotIsolationState = OFF`.
+O laboratório Host-Only A → B já foi homologado e seus ciclos devem permanecer
+congelados. Nunca coloque senha, chave SSH ou snapshot no repositório, na
+linha de comando ou no log.
 
 ## Preparação do ambiente
 
@@ -26,7 +33,7 @@ mantém os filtros visíveis. Não faça fallback para demo em caso de falha do 
 
 ## Fluxo e comandos
 
-1. No Windows, `python -B -m integracao_bd_dominio.sender` lê a configuração, abre uma conexão ODBC, solicita e comprova isolamento `snapshot` nessa conexão, extrai e valida o JSON v1, fecha a conexão, publica o arquivo local e o envia por SFTP. O sender não habilita SNAPSHOT no banco; indisponibilidade ou isolamento não comprovado interrompem o fluxo sem fallback. O retorno sem erro significa envio concluído ou carga do mesmo dia já enviada.
+1. Após liberação operacional, o fluxo previsto no Windows usa `python -B -m integracao_bd_dominio.sender` para confirmar isolamento `snapshot`, extrair e validar o JSON v1, fechar a conexão e publicar por SFTP. O sender não habilita SNAPSHOT no banco. Na versão atual, a barreira interrompe a execução antes de ODBC e de qualquer envio ou reenvio.
 2. Na VPS, `python -B -m integracao_bd_dominio.sync --inbox /srv/ibd/sftp/inbox --database /var/lib/ibd/panel.sqlite3` importa arquivos publicados. A importação é transacional; arquivos inválidos seguem para quarentena. O painel lê a última importação válida. A configuração de identidades separadas está em [Permissões da recepção SFTP](#permissões-da-recepção-sftp).
 3. `python -B -m integracao_bd_dominio.maintenance backup --database /var/lib/ibd/panel.sqlite3 --backup-dir /var/backups/ibd` cria um backup SQLite consistente e validado.
 4. `python -B -m integracao_bd_dominio.maintenance prune --inbox /srv/ibd/sftp/inbox --database /var/lib/ibd/panel.sqlite3 --backup-dir /var/backups/ibd` aplica a retenção. No Windows, use também `--sender-dir` com os caminhos apropriados para reter arquivos locais.
@@ -38,9 +45,10 @@ Use o interpretador da `.venv` e caminhos absolutos. Nunca passe credenciais em 
 Configure variáveis no contexto da conta de serviço, em armazenamento protegido pelo sistema. Exemplo de **nomes** para desenvolvimento com mocks, sem valores operacionais:
 
 ```text
-IBD_DB_SERVER, IBD_DB_NAME, IBD_DB_DRIVER, IBD_DB_HOST
+IBD_DB_SERVER, IBD_DB_NAME, IBD_DB_DRIVER, IBD_DB_HOST, IBD_DB_PORT
 IBD_DB_USER, IBD_DB_PASSWORD
 IBD_APPROVED_DB_SERVER, IBD_APPROVED_DB_NAME, IBD_APPROVED_DB_HOST
+IBD_APPROVED_DB_DRIVER, IBD_APPROVED_DB_PORT
 IBD_DB_READ_ONLY_VERIFIED, IBD_DB_SNAPSHOT_ISOLATION_VERIFIED
 IBD_SNAPSHOT_OUTPUT_DIR
 IBD_SFTP_HOST, IBD_SFTP_USER, IBD_SFTP_PORT
@@ -56,6 +64,7 @@ $env:IBD_DB_SNAPSHOT_ISOLATION_VERIFIED = 'no'
 $env:IBD_DB_SERVER = 'LAB_FICTICIO'
 $env:IBD_DB_NAME = 'dados_sinteticos'
 $env:IBD_DB_HOST = 'localhost'
+$env:IBD_DB_PORT = '2638'
 $env:IBD_SFTP_HOST = 'example.invalid'
 $env:IBD_SFTP_REMOTE_DIRECTORY = '/private/inbox'
 ```
@@ -63,7 +72,7 @@ $env:IBD_SFTP_REMOTE_DIRECTORY = '/private/inbox'
 Exemplo de **inventário de produção** para preenchimento no cofre/gerenciador de configuração, nunca em arquivo versionado:
 
 ```text
-Origem aprovada: IBD_APPROVED_DB_SERVER / IBD_APPROVED_DB_NAME / IBD_APPROVED_DB_HOST
+Origem aprovada: IBD_APPROVED_DB_SERVER / IBD_APPROVED_DB_NAME / IBD_APPROVED_DB_HOST / IBD_APPROVED_DB_DRIVER / IBD_APPROVED_DB_PORT
 Conta de leitura: IBD_DB_USER / IBD_DB_PASSWORD (segredo protegido)
 Destino aprovado: IBD_APPROVED_SFTP_HOST / IBD_APPROVED_SFTP_USER / IBD_APPROVED_REMOTE_DIRECTORY
 Identidade SSH: IBD_SFTP_KEY_FILE / IBD_SFTP_KNOWN_HOSTS (arquivos protegidos)
@@ -72,7 +81,54 @@ Verificações pendentes: IBD_DB_READ_ONLY_VERIFIED / IBD_DB_SNAPSHOT_ISOLATION_
 
 Para produção, preencha os valores aprovados fora do projeto. Os campos `IBD_APPROVED_*` devem coincidir exatamente com origem e destino configurados. Defina as duas verificações `IBD_DB_*_VERIFIED=yes` **somente** depois de comprovar em laboratório a conta exclusiva de leitura e o suporte ao isolamento. São declarações operacionais, não uma verificação automática do banco. A chave privada e `known_hosts` devem ser arquivos separados, fora do projeto, com ACL restrita. Cadastre a host key por canal confiável e compare a impressão digital; o transporte exige `StrictHostKeyChecking=yes`. Verifique ACL do diretório de saída e da conta que executa a tarefa.
 
-No Task Scheduler, crie uma tarefa diária com ação `C:\caminho\projeto\.venv\Scripts\python.exe`, argumentos `-B -m integracao_bd_dominio.sender` e pasta inicial do projeto. Execute com conta dedicada, sem sessão interativa, e configure **não iniciar uma nova instância** se a anterior estiver em execução. Programe após a janela de atualização do Domínio. O lock no diretório de saída também rejeita concorrência. Um envio interrompido é tentado novamente com o mesmo arquivo validado; uma falha anterior à geração exige nova extração. Uma reexecução depois de envio bem-sucedido no mesmo dia UTC não duplica o envio. Se a tarefa falhar, alerte e reexecute após corrigir a causa; não desabilite host key nem troque o destino para contornar o erro.
+Para o Task Scheduler, a configuração futura usa a ação `C:\caminho\projeto\.venv\Scripts\python.exe`, argumentos `-B -m integracao_bd_dominio.sender` e pasta inicial do projeto. Após a liberação, use conta dedicada, sem sessão interativa, e configure **não iniciar uma nova instância** se a anterior estiver em execução. Programe após a janela de atualização do Domínio. O lock no diretório de saída também rejeita concorrência. Nesse fluxo, um envio interrompido é tentado novamente com o mesmo arquivo validado. Uma falha anterior à geração exige nova extração. Uma reexecução depois de envio bem-sucedido no mesmo dia UTC não duplica o envio.
+
+### Perfil remoto protegido na D77-A
+
+O perfil remoto valida servidor, banco, driver, host e porta antes da execução.
+O host aceita um nome DNS ASCII sem ponto final ou um endereço IPv4 canônico.
+O perfil preserva TCP/IP direto, sem descoberta por broadcast, com verificação
+do nome lógico do servidor e `ASTART=NO`. A política requer correspondência
+exata de host, porta, servidor, banco e driver com a autorização protegida
+em `odbc_policy.APPROVED_REMOTE_POLICY`. O projeto distribui essa política
+ausente. A implantação futura precisa proteger o código, a origem da política,
+a âncora e seus ancestrais contra alteração pela conta do executor. As variáveis
+`IBD_APPROVED_DB_*` continuam sendo conferências auxiliares. A preparação ODBC
+comum rejeita `SQLCONNECT` em ambos os perfis. O perfil remoto também rejeita
+tentativas de sobrescrever parâmetros TLS por variáveis de ambiente.
+
+A preparação usa `ENC=TLS`, uma âncora PEM pública aprovada por SHA-256,
+`CERTIFICATE_NAME` para conferir o Common Name explícito e
+`MIN_TLS_VERSION=1.2`. Esse controle de CN é específico do SQL Anywhere.
+Confirmar em laboratório a validação de cadeia e nome, a rejeição de
+certificados não confiáveis ou expirados, a sintaxe do caminho da âncora e
+os valores reportados pela DLL. [TLS no SQL Anywhere 17](https://help.sap.com/docs/SAP_SQL_Anywhere/61ecb3d4d8be4baaa07cc4db0ddb5d0a/3bcc49dd6c5f1014b1c7cf1e680ab566.html)
+
+Os limites da política são inteiros positivos em segundos. Login ODBC,
+`TO` do TCP e `AppConnTimeout` têm teto individual de 60 segundos. A soma de
+`TO` e `AppConnTimeout` precisa caber no orçamento configurado de login.
+Essa relação é uma regra local de configuração e o tempo efetivo precisa ser
+medido. Para consultas, a verificação de sessão exercitada por mocks exige o valor efetivo de `request_timeout`
+igual ao aprovado, entre 1 e 300 segundos. A opção depende de provisionamento
+autorizado pelo DBA. O código preparado consulta propriedades da sessão e
+exige rollback e fechamento, sem executar `SET` ou cancelar processos.
+[AppConnTimeout](https://help.sap.com/docs/PRODUCT_ID/61ecb3d4d8be4baaa07cc4db0ddb5d0a/9153575f852c4c558189e813dcc3e0c9.html?version=17.0.01) · [Expiração de request_timeout](https://help.sap.com/docs/SAP_SQL_Anywhere/8534f27c56354283bd00fc8f77adaf94/80c445eb6ce21014adc0b9d88afa6400.html)
+
+O sender permanece bloqueado antes de abrir ODBC, extrair ou reenviar
+snapshots, inclusive quando uma política completa é fornecida em teste. A
+homologação conectada futura exige provar os limites de abertura, cancelamento
+efetivo durante execução e leitura de resultados, rollback, fechamento e
+encerramento da sessão no servidor. Confirmar também a vinculação do driver
+registrado à DLL aprovada e o comportamento do pooling sob a identidade
+operacional.
+
+As ferramentas locais continuam sujeitas às próprias guardas de laboratório.
+A string local explicita `LINKS=SharedMemory` e `ASTART=NO`. A serialização
+preserva Unicode e espaços internos de credenciais. Ela rejeita ponto e
+vírgula, chaves, aspas, controles e espaços externos de forma conservadora.
+O comportamento de escape desses valores na DLL SAP ainda exige ensaio
+dedicado. A validação simulada cobre a string produzida e a rejeição antes
+da chamada ao driver.
 
 ## Isolamento das leituras
 
@@ -82,7 +138,7 @@ O teste offline usa conexões e transportes simulados. Os ensaios conectados
 comum. Consulte as condições de execução e evidências no README; aprovação
 offline não autoriza marcar os sinalizadores operacionais como verificados.
 
-A CLI usa uma conexão nova com autocommit desativado. Configura SNAPSHOT pelo atributo ODBC `SQL_ATTR_TXN_ISOLATION` (valor 32 do SQL Anywhere) e consulta `CONNECTION_PROPERTY('isolation_level')` após a configuração, antes da leitura e após as consultas. Uma resposta diferente de `snapshot` interrompe a extração. O `rollback` final encerra a transação de leitura mesmo em falha, e a conexão é fechada antes do SFTP. O código não executa transação de escrita nem habilita `allow_snapshot_isolation`. Confirme com o responsável pelo banco que essa opção já está habilitada e valide a consistência sob concorrência em cópia isolada. **AUD-09 continua pendente de teste real controlado**; `IBD_DB_SNAPSHOT_ISOLATION_VERIFIED=yes` só deve ser definido depois desse teste.
+A extração simulada usa uma conexão nova com autocommit desativado. Configura SNAPSHOT pelo atributo ODBC `SQL_ATTR_TXN_ISOLATION` (valor 32 do SQL Anywhere) e consulta `CONNECTION_PROPERTY('isolation_level')` após a configuração, antes da leitura e após as consultas. Uma resposta diferente de `snapshot` interrompe a extração. O fluxo exige `rollback` e fechamento antes do SFTP. O código não executa transação de escrita nem habilita `allow_snapshot_isolation`. A consistência sob concorrência e a limpeza real da sessão ainda exigem validação em laboratório isolado. **AUD-09 continua pendente de teste real controlado.** Configure `IBD_DB_SNAPSHOT_ISOLATION_VERIFIED=yes` somente após essa comprovação.
 
 ## VPS: agendamento proposto
 

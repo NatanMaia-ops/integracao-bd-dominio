@@ -116,8 +116,14 @@ e diretório remoto autorizado no processo Windows. `SFTPTransport` exige
 publica primeiro como `.part`; o receptor ignora arquivos parciais. Não passar
 esses caminhos ou opções por requisições web.
 
-Agendar `python -B -m integracao_bd_dominio.sender` no Windows Task Scheduler com uma conta de serviço de
-leitura e diretório de saída privado. Agendar na VPS `python -m
+**O sender remoto permanece bloqueado. Mantenha o agendamento diário do Windows desativado.**
+A configuração TLS e os limites de tempo foram exercitados apenas offline.
+O cancelamento efetivo e a limpeza da sessão ainda exigem homologação no laboratório SAP.
+Preserve os artefatos do laboratório Host-Only A → B, já homologado, sem repetir seus ciclos.
+
+Após liberação operacional, a tarefa futura do Windows usará
+`python -B -m integracao_bd_dominio.sender` com uma conta de serviço de
+leitura e diretório de saída privado. Na implantação futura, agendar na VPS `python -m
 integracao_bd_dominio.sync --inbox /srv/ibd/sftp/inbox --database
 /var/lib/ibd/panel.sqlite3` por timer local, após a janela de envio. O comando
 da VPS pode ser executado manualmente com dados fictícios antes do agendamento.
@@ -366,8 +372,9 @@ o escopo da conta antes de ativá-lo e registre a autorização fora do reposit�
 A conta EXTERNO do laboratório está autorizada, mas possui privilégios acima de
 SELECT; o teste não a considera uma conta de privilégio mínimo. O sinalizador
 abaixo confirma somente a autorização da execução local e não verifica privilégios.
-A guarda confere os campos de configuração; a confirmação do arquivo físico e
-do protocolo efetivo continua sendo responsabilidade do operador antes do ensaio.
+A guarda exige confirmação explícita do caminho físico revisado. Na sessão
+aberta, confere servidor, banco e arquivo antes da primeira consulta a dados.
+O operador deve confirmar a identidade da cópia e o protocolo efetivo antes do ensaio.
 
 Defina no ambiente local, sem salvar valores em arquivos do projeto:
 
@@ -375,8 +382,11 @@ Defina no ambiente local, sem salvar valores em arquivos do projeto:
 - `IBD_DB_NAME=contabil_atual`
 - `IBD_DB_DRIVER` com o nome do driver ODBC instalado
 - `IBD_DB_HOST` ausente; remova a variável da sessão
+- `SQLCONNECT` ausente; o conector rejeita essa variável no perfil local e remoto
 - `IBD_DB_USER` e `IBD_DB_PASSWORD` da conta autorizada para o laboratório
 - `IBD_LAB_AUTHORIZED=yes`, somente após aprovação da execução local
+- `IBD_LAB_EXPECTED_DB_FILE` com o caminho absoluto da cópia aprovado para
+  `tests/lab_integration.py`. Ele deve coincidir com a referência revisada no teste.
 - `IBD_LAB_RUN=yes` para ativar o teste
 
 Execute `python -B -m pytest -p no:cacheprovider -s tests/lab_integration.py`
