@@ -34,6 +34,26 @@ def _confirm_identity(cursor):
     return filename
 
 
+def expected_lab_file_confirmed():
+    configured_file = os.environ.get("IBD_LAB_EXPECTED_DB_FILE", "")
+    return bool(configured_file) and PureWindowsPath(configured_file) == EXPECTED_FILE
+
+
+def require_expected_lab_file():
+    if not expected_lab_file_confirmed():
+        pytest.fail("Arquivo físico autorizado não confirmado.", pytrace=False)
+
+
+def confirm_lab_identity(connection):
+    cursor = connection.cursor()
+    try:
+        filename = _confirm_identity(cursor)
+        if not isinstance(filename, str) or PureWindowsPath(filename) != EXPECTED_FILE:
+            raise ValueError("Arquivo físico divergente")
+    finally:
+        cursor.close()
+
+
 def _count(connection, table):
     # Nomes fixos definidos somente neste módulo; nunca recebem entrada externa.
     cursor = connection.cursor()
@@ -84,23 +104,11 @@ def test_authorized_local_lab_queries():
     ):
         pytest.fail("Destino local ou autenticação não confirmados.", pytrace=False)
 
-    configured_file = os.environ.get("IBD_LAB_EXPECTED_DB_FILE", "")
-    if not configured_file or PureWindowsPath(configured_file) != EXPECTED_FILE:
-        pytest.fail("Arquivo físico autorizado não confirmado.", pytrace=False)
-    expected_file = PureWindowsPath(configured_file)
+    require_expected_lab_file()
 
     try:
         with open_connection(config) as connection:
-            cursor = connection.cursor()
-            try:
-                filename = _confirm_identity(cursor)
-                if (
-                    not isinstance(filename, str)
-                    or PureWindowsPath(filename) != expected_file
-                ):
-                    raise ValueError("Arquivo físico divergente")
-            finally:
-                cursor.close()
+            confirm_lab_identity(connection)
             raw = {
                 "empresas": _count(connection, "geempre"),
                 "funcionarios": _count(connection, "foempregados"),

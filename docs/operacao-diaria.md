@@ -4,7 +4,8 @@
 Os controles TLS e de timeout foram exercitados somente offline. O cancelamento
 real e a limpeza da sessão ainda dependem do laboratório SAP. A extração
 completa sob SNAPSHOT também depende de homologação. O diagnóstico relatado
-para a cópia local encontrou `SnapshotIsolationState = OFF`.
+para a cópia local encontrou `SnapshotIsolationState = OFF` no ensaio registrado.
+O estado atual depende de nova verificação autorizada.
 O laboratório Host-Only A → B já foi homologado e seus ciclos devem permanecer
 congelados. Nunca coloque senha, chave SSH ou snapshot no repositório, na
 linha de comando ou no log.
@@ -41,6 +42,11 @@ mantém os filtros visíveis. Não faça fallback para demo em caso de falha do 
 Use o interpretador da `.venv` e caminhos absolutos. Nunca passe credenciais em argumentos. Os diretórios precisam existir antes da execução, fora do repositório. O sender registra apenas status, horário e UUID em `sender.status.json`; o importador faz o mesmo em `receiver.status.json` (no diretório de controle; inclui `rejected_files` e `inspection_required`). Configure monitoramento para status de falha, ausência de nova importação e idade dos dados no painel.
 
 ## Configuração do Windows
+
+O [protocolo AUD-09](aud-09-homologacao-snapshot.md) descreve a futura
+homologação de SNAPSHOT sob concorrência em cópia descartável sintética.
+Os roteiros SNAPSHOT conferem a identidade efetiva e só aplicam o atributo
+ODBC após confirmar `ON` e encerrar a leitura preliminar com rollback.
 
 Configure variáveis no contexto da conta de serviço, em armazenamento protegido pelo sistema. Exemplo de **nomes** para desenvolvimento com mocks, sem valores operacionais:
 

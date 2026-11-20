@@ -398,19 +398,22 @@ exibidas quando diferirem; diferenças em relação às referências não substi
 a comparação com as contagens atuais da cópia.
 
 O ensaio isolado de SNAPSHOT está em `tests/lab_snapshot.py` e também não é
-descoberto pelo pytest comum. Com o mesmo destino local e autorização acima,
-defina `IBD_LAB_SNAPSHOT_RUN=yes` e execute
-`python -B -m pytest -p no:cacheprovider -s tests/lab_snapshot.py`. Ele abre
-uma conexão nova, configura o atributo ODBC, confere a propriedade de isolamento,
-executa somente `SELECT 1`, confere novamente a propriedade, faz rollback e
-fecha a conexão. Imprime apenas `validacao_snapshot: OK` em caso de sucesso.
+descoberto pelo pytest comum. Com o mesmo destino local, arquivo físico
+revisado e autorização acima, defina `IBD_LAB_SNAPSHOT_RUN=yes` e execute
+`python -B -m pytest -p no:cacheprovider -s tests/lab_snapshot.py`. Em conexão
+nova, ele confere servidor, banco, arquivo físico e disponibilidade `ON`,
+e encerra a leitura preliminar com rollback antes de aplicar o atributo ODBC.
+Depois, confere o isolamento antes e após o `SELECT 1`, faz rollback e fecha
+a conexão. Imprime apenas `validacao_snapshot: OK` em caso de sucesso.
 Não altera `allow_snapshot_isolation` nem consulta registros pessoais.
 
 Se esse ensaio falhar, `tests/lab_snapshot_diagnostic.py` separa as etapas sem
 imprimir erros ODBC. Com o mesmo destino local e autorização, defina
 `IBD_LAB_SNAPSHOT_DIAGNOSTIC_RUN=yes` e execute
 `python -B -m pytest -p no:cacheprovider -s tests/lab_snapshot_diagnostic.py`.
-Ele consulta `DB_PROPERTY('SnapshotIsolationState')` numa conexão de leitura
-separada e depois testa o atributo ODBC em uma conexão nova. A saída contém
-apenas o estado categorizado e os códigos A a G da etapa que falhou. O comando
-não altera a opção do banco.
+Ele confirma a identidade e consulta `DB_PROPERTY('SnapshotIsolationState')`
+na mesma conexão que usará para testar o atributo ODBC. Somente o estado
+`ON`, com rollback preliminar bem-sucedido, permite testar o atributo.
+A saída contém o estado categorizado e os códigos das etapas. O comando
+não altera a opção do banco. O [protocolo AUD-09](docs/aud-09-homologacao-snapshot.md)
+descreve o futuro ensaio de consistência sob concorrência.

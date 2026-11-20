@@ -3,6 +3,7 @@
 from collections.abc import Callable
 from typing import Any
 
+from integracao_bd_dominio.database import _raise_clean_error
 from integracao_bd_dominio.extractor import extract_snapshot
 
 
@@ -22,25 +23,40 @@ def extract_consistently(
         cursor = connection.cursor()
         try:
             cursor.execute("SELECT CONNECTION_PROPERTY('isolation_level')")
-            value = cursor.fetchone()[0]
+            row = cursor.fetchone()
+            value = row[0] if row else None
         finally:
             cursor.close()
         if not isinstance(value, str) or value.strip().lower() != "snapshot":
             raise RuntimeError("Isolamento SNAPSHOT não confirmado")
 
+    stage = "autocommit"
+    failure = None
+    rollback_failed = False
     try:
         try:
             connection.autocommit = False
+            stage = "atributo ODBC"
             connection.set_attr(pyodbc.SQL_ATTR_TXN_ISOLATION, 32)
-            verify_isolation()  # Após configurar o atributo ODBC.
-            verify_isolation()  # Imediatamente antes da primeira consulta de dados.
+            stage = "primeira conferência"
+            verify_isolation()
+            stage = "segunda conferência"
+            verify_isolation()
+            stage = "consultas de dados"
             result = extract(connection)
-            verify_isolation()  # Após todas as consultas, na mesma conexão.
-            return result
+            stage = "terceira conferência"
+            verify_isolation()
         except Exception:  # noqa: BLE001 - erro ODBC pode conter credenciais
-            raise RuntimeError("Extração SNAPSHOT não confirmada") from None
+            failure = f"Extração SNAPSHOT não confirmada (etapa: {stage})"
     finally:
         try:
             connection.rollback()
         except Exception:  # noqa: BLE001 - erro ODBC pode conter credenciais
-            raise RuntimeError("Falha ao encerrar transação SNAPSHOT") from None
+            rollback_failed = True
+
+    if rollback_failed:
+        rollback_message = "Falha ao encerrar transação SNAPSHOT"
+        failure = f"{failure}. {rollback_message}" if failure else rollback_message
+    if failure:
+        _raise_clean_error(failure)
+    return result
