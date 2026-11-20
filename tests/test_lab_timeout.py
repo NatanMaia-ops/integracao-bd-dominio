@@ -80,6 +80,17 @@ def diagnose(resources, *, elapsed=15.2, **changes):
     return lab.diagnose_timeout(config(), **arguments)
 
 
+def test_timeout_probe_rejects_sqlconnect_before_driver(
+    resources, monkeypatch, mock_odbc
+):
+    monkeypatch.setenv("SQLCONNECT", "UID=fixture-sqlconnect")
+    connect = MagicMock()
+    result = diagnose(resources, connect_fn=connect)
+    assert ("B1", "FALHA") in result["stages"]
+    mock_odbc.drivers.assert_not_called()
+    connect.assert_not_called()
+
+
 def test_timeout_confirmed_with_readback_and_only_identity_and_wait(resources, capsys):
     result = diagnose(resources)
     connection, cursor, api = resources

@@ -24,6 +24,9 @@ venv/
 *.key
 *.p12
 *.pfx
+*.id
+*.opts
+*.lic
 id_rsa
 id_ecdsa
 id_ed25519
@@ -31,7 +34,13 @@ known_hosts
 
 # Bancos de dados e backups
 *.db
+*.db-journal
+*.db-wal
+*.db-shm
 *.sqlite
+*.sqlite-journal
+*.sqlite-wal
+*.sqlite-shm
 *.sqlite3
 *.sqlite3-*
 *.snapshot.json
@@ -39,7 +48,10 @@ known_hosts
 *.bak
 *.backup
 *.log
+*.dmp
 *.status.json
+*.attempt.json
+*.sent.json
 *.invalid
 *.part
 

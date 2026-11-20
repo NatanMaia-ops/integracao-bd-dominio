@@ -1,7 +1,8 @@
 """Guarda do laboratório verificada sem abrir conexão ODBC."""
 
 import importlib.util
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -67,6 +68,92 @@ def test_lab_test_does_not_connect_without_authorization(monkeypatch):
     monkeypatch.delenv("IBD_DB_HOST", raising=False)
     with pytest.raises(pytest.fail.Exception):
         lab.test_authorized_local_lab_queries()
+
+
+@pytest.fixture
+def authorized_probe(monkeypatch):
+    fixture_file = PureWindowsPath(r"C:\lab-sintetico\fixture.db")
+    monkeypatch.setattr(lab, "EXPECTED_FILE", fixture_file)
+    monkeypatch.setenv("IBD_LAB_RUN", "yes")
+    monkeypatch.setenv("IBD_LAB_AUTHORIZED", "yes")
+    monkeypatch.setenv("IBD_LAB_EXPECTED_DB_FILE", str(fixture_file))
+    monkeypatch.delenv("SQLCONNECT", raising=False)
+    monkeypatch.setattr(lab.DatabaseConfig, "from_env", lab_config)
+    native = MagicMock()
+    monkeypatch.setattr("pyodbc.connect", native)
+    return native, fixture_file
+
+
+@pytest.mark.parametrize("configured", [None, r"C:fixture.db", r"C:\outro\fixture.db"])
+def test_lab_requires_explicit_reviewed_file_before_connect(
+    authorized_probe, monkeypatch, configured
+):
+    native, _ = authorized_probe
+    if configured is None:
+        monkeypatch.delenv("IBD_LAB_EXPECTED_DB_FILE")
+    else:
+        monkeypatch.setenv("IBD_LAB_EXPECTED_DB_FILE", configured)
+    with pytest.raises(pytest.fail.Exception, match="Arquivo físico autorizado"):
+        lab.test_authorized_local_lab_queries()
+    native.assert_not_called()
+
+
+def test_lab_rejects_sqlconnect_before_connect(authorized_probe, monkeypatch):
+    native, _ = authorized_probe
+    monkeypatch.setenv("SQLCONNECT", "UID=fixture-sqlconnect")
+    with pytest.raises(pytest.fail.Exception, match="Falha na conexão"):
+        lab.test_authorized_local_lab_queries()
+    native.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "field,unexpected",
+    [
+        (0, "OUTRO_SERVIDOR"),
+        (1, "outro_banco"),
+        (2, r"C:\outra-raiz\fixture.db"),
+        (2, r"C:fixture.db"),
+        (2, None),
+    ],
+)
+def test_identity_mismatch_stops_before_any_data_query(
+    authorized_probe, field, unexpected
+):
+    native, fixture_file = authorized_probe
+    connection = native.return_value
+    cursor = connection.cursor.return_value
+    row = [lab.LAB_SERVER, lab.LAB_DATABASE, str(fixture_file)]
+    row[field] = unexpected
+    cursor.fetchone.return_value = row
+    with pytest.raises(pytest.fail.Exception, match="Falha na conexão"):
+        lab.test_authorized_local_lab_queries()
+    connection.cursor.assert_called_once()
+    cursor.execute.assert_called_once_with(lab.IDENTITY_SQL)
+    cursor.close.assert_called_once()
+    connection.close.assert_called_once()
+
+
+def test_expected_identity_allows_aggregate_validation(authorized_probe, monkeypatch):
+    native, fixture_file = authorized_probe
+    cursor = native.return_value.cursor.return_value
+    cursor.fetchone.side_effect = [
+        (lab.LAB_SERVER, lab.LAB_DATABASE, str(fixture_file)),
+        (0,),
+        (0,),
+        (0,),
+        (0,),
+    ]
+    for name in (
+        "list_companies",
+        "list_employees",
+        "list_vacation_periods",
+        "list_occupational_certificates",
+    ):
+        monkeypatch.setattr(lab, name, MagicMock(return_value=[]))
+    lab.test_authorized_local_lab_queries()
+    assert cursor.execute.call_args_list[0].args == (lab.IDENTITY_SQL,)
+    assert cursor.execute.call_count == 5
+    native.return_value.close.assert_called_once()
 
 
 def company_rows(*ids):

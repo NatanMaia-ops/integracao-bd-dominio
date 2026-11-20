@@ -1,6 +1,7 @@
 """Executar explicitamente com pytest -s tests/lab_integration.py."""
 
 import os
+from pathlib import PureWindowsPath
 
 import pytest
 
@@ -11,6 +12,26 @@ from integracao_bd_dominio.employees import list_employees
 from integracao_bd_dominio.extractor import list_companies
 from integracao_bd_dominio.limits import data_limits
 from integracao_bd_dominio.vacations import list_vacation_periods
+
+LAB_SERVER = "IBD_M32_LAB"
+LAB_DATABASE = "contabil_atual"
+# Caminho revisado para a cópia existente. O operador deve confirmá-lo
+# explicitamente também na configuração do ensaio de integração.
+EXPECTED_FILE = PureWindowsPath(r"C:\IBD-Laboratorio\homologacao-m32\contabil.db")
+IDENTITY_SQL = """
+    SELECT PROPERTY('Name'), DB_PROPERTY('Name'), DB_PROPERTY('File')
+"""
+
+
+def _confirm_identity(cursor):
+    cursor.execute(IDENTITY_SQL)
+    row = cursor.fetchone()
+    if row is None or len(row) != 3:
+        raise ValueError("Identidade indisponível")
+    server, database, filename = row
+    if server != LAB_SERVER or database != LAB_DATABASE:
+        raise ValueError("Identidade divergente")
+    return filename
 
 
 def _count(connection, table):
@@ -44,8 +65,8 @@ def local_lab_destination_allowed(config, *, authorized):
     """Aceita apenas o laboratório local identificado e autorizado."""
     return (
         authorized
-        and config.server == "IBD_M32_LAB"
-        and config.database == "contabil_atual"
+        and config.server == LAB_SERVER
+        and config.database == LAB_DATABASE
         and config.driver == "SQL Anywhere 17"
         and config.host is None  # Sem Host, SQL Anywhere usa SharedMemory local.
         and config.user is not None
@@ -63,8 +84,23 @@ def test_authorized_local_lab_queries():
     ):
         pytest.fail("Destino local ou autenticação não confirmados.", pytrace=False)
 
+    configured_file = os.environ.get("IBD_LAB_EXPECTED_DB_FILE", "")
+    if not configured_file or PureWindowsPath(configured_file) != EXPECTED_FILE:
+        pytest.fail("Arquivo físico autorizado não confirmado.", pytrace=False)
+    expected_file = PureWindowsPath(configured_file)
+
     try:
         with open_connection(config) as connection:
+            cursor = connection.cursor()
+            try:
+                filename = _confirm_identity(cursor)
+                if (
+                    not isinstance(filename, str)
+                    or PureWindowsPath(filename) != expected_file
+                ):
+                    raise ValueError("Arquivo físico divergente")
+            finally:
+                cursor.close()
             raw = {
                 "empresas": _count(connection, "geempre"),
                 "funcionarios": _count(connection, "foempregados"),

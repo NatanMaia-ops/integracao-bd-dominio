@@ -6,6 +6,7 @@ from pathlib import Path
 from unittest.mock import MagicMock, PropertyMock
 
 import pytest
+from lab_integration import IDENTITY_SQL
 
 from integracao_bd_dominio.config import DatabaseConfig
 
@@ -65,6 +66,14 @@ def connection(monkeypatch):
     return result, identity, catalog
 
 
+def test_catalog_rejects_sqlconnect_before_driver(monkeypatch):
+    monkeypatch.setenv("SQLCONNECT", "UID=fixture-sqlconnect")
+    connect = MagicMock()
+    result = lab.diagnose_catalog(config(), authorized=True, connect_fn=connect)
+    assert ("B1", "FALHA") in result["stages"]
+    connect.assert_not_called()
+
+
 def test_only_select_and_bounded_metadata_after_identity(connection):
     conn, identity, catalog = connection
     connect = MagicMock(return_value=conn)
@@ -85,11 +94,11 @@ def test_only_select_and_bounded_metadata_after_identity(connection):
     assert "Host=" not in args[0]
     assert kwargs == {"autocommit": False, "timeout": 5}
     assert "timeout" not in vars(conn)
-    identity.execute.assert_called_once_with(lab.IDENTITY_SQL)
+    identity.execute.assert_called_once_with(IDENTITY_SQL)
     catalog.execute.assert_called_once_with(lab.CATALOG_SQL, ("bethadba",))
     assert all(
         sql.lstrip().upper().startswith("SELECT")
-        for sql in (lab.IDENTITY_SQL, lab.CATALOG_SQL)
+        for sql in (IDENTITY_SQL, lab.CATALOG_SQL)
     )
     assert "SELECT *" not in lab.CATALOG_SQL
     assert "FROM bethadba." not in lab.CATALOG_SQL

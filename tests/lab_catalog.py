@@ -8,7 +8,11 @@ import sys
 import time
 from pathlib import Path, PureWindowsPath
 
-from lab_integration import local_lab_destination_allowed
+from lab_integration import (
+    EXPECTED_FILE,
+    _confirm_identity,
+    local_lab_destination_allowed,
+)
 from lab_supervisor import accept_child, observed_parent_pid, prepare_child
 
 from integracao_bd_dominio.config import DatabaseConfig
@@ -20,10 +24,6 @@ CATALOG_WATCHDOG_SECONDS = 45
 _SUPERVISED_WORKER = False
 QUERY_TIMEOUT_SECONDS = 15
 SQL_ATTR_QUERY_TIMEOUT = 0  # ODBC sql.h: atributo do statement, não da conexão.
-EXPECTED_FILE = PureWindowsPath(r"C:\IBD-Laboratorio\homologacao-m32\contabil.db")
-IDENTITY_SQL = """
-    SELECT PROPERTY('Name'), DB_PROPERTY('Name'), DB_PROPERTY('File')
-"""
 CATALOG_SQL = """
     SELECT TOP 501
         t.table_name AS tabela,
@@ -57,17 +57,6 @@ CATALOG_SQL = """
         END,
         t.table_name, c.column_id
 """
-
-
-def _confirm_identity(cursor):
-    cursor.execute(IDENTITY_SQL)
-    row = cursor.fetchone()
-    if row is None or len(row) != 3:
-        raise ValueError("Identidade indisponível")
-    server, database, filename = row
-    if server != "IBD_M32_LAB" or database != "contabil_atual":
-        raise ValueError("Identidade divergente")
-    return filename
 
 
 def _validate_config(config, authorized):
@@ -178,9 +167,7 @@ def diagnose_catalog(
             raise RuntimeError("Leitura real sem proteção homologada")
         result["stages"].append((stage, "OK"))
         stage = "B1"
-        connection_string = (
-            build_connection_string(config) + ";LINKS=SharedMemory;ASTART=NO"
-        )
+        connection_string = build_connection_string(config)
         result["stages"].append((stage, "OK"))
         stage = "B2"
         if connect_fn is None:

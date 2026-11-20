@@ -201,9 +201,7 @@ def diagnose_timeout(
             raise RuntimeError("Ensaio conectado exclusivo do Windows")
         result["stages"].append((stage, "OK"))
         stage = "B1"
-        connection_string = (
-            build_connection_string(config) + ";LINKS=SharedMemory;ASTART=NO"
-        )
+        connection_string = build_connection_string(config)
         result["stages"].append((stage, "OK"))
         stage = "B2a"
         odbc_module = _load_pyodbc()
