@@ -119,6 +119,7 @@ esses caminhos ou opções por requisições web.
 **O sender remoto permanece bloqueado. Mantenha o agendamento diário do Windows desativado.**
 A configuração TLS e os limites de tempo foram exercitados apenas offline.
 O cancelamento efetivo e a limpeza da sessão ainda exigem homologação no laboratório SAP.
+Preserve os artefatos do laboratório Host-Only A → B, já homologado, sem repetir seus ciclos.
 
 Após liberação operacional, a tarefa futura do Windows usará
 `python -B -m integracao_bd_dominio.sender` com uma conta de serviço de

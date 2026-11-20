@@ -5,7 +5,8 @@ Os controles TLS e de timeout foram exercitados somente offline. O cancelamento
 real e a limpeza da sessão ainda dependem do laboratório SAP. A extração
 completa sob SNAPSHOT também depende de homologação. O diagnóstico relatado
 para a cópia local encontrou `SnapshotIsolationState = OFF`.
-Nunca coloque senha, chave SSH ou snapshot no repositório, na
+O laboratório Host-Only A → B já foi homologado e seus ciclos devem permanecer
+congelados. Nunca coloque senha, chave SSH ou snapshot no repositório, na
 linha de comando ou no log.
 
 ## Preparação do ambiente
