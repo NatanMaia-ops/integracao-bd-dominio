@@ -1,0 +1,47 @@
+{% extends "base.html" %}
+{% block title %}Usuários{% endblock %}
+{% block content %}
+<div class="page-heading"><h1>Usuários e permissões</h1></div>
+{% if request.query_params.get('updated') == '1' %}<p role="status">Alteração aplicada.</p>{% endif %}
+<section class="surface"><h2>Criar usuário</h2>
+  <form method="post" action="/admin/users">
+    <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="create">
+    <label>Login <input name="login" required maxlength="64"></label>
+    <label>Senha inicial <input name="password" type="password" required autocomplete="new-password"></label>
+    <button type="submit">Criar</button>
+  </form>
+</section>
+{% set company_ids = companies|map(attribute='id')|list %}
+{% for user, modules, user_companies in users %}
+<section class="surface">
+  <h2>{{ user.login }}</h2>
+  <p>{{ 'Ativo' if user.active else 'Desativado' }}{% if user.administrator %} · Administrador{% endif %}</p>
+  {% if user.id != actor_id and (user.active or user.administrator) %}
+  <form method="post" action="/admin/users">
+    <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="administrator"><input type="hidden" name="user_id" value="{{ user.id }}">
+    <button name="value" value="{{ 'revoke' if user.administrator else 'grant' }}">{{ 'Revogar administração' if user.administrator else 'Conceder administração' }}</button>
+  </form>
+  {% endif %}
+  <p>Módulos: {{ modules|join(', ') if modules else 'Nenhum' }}</p>
+  <p>Empresas: {{ user_companies|join(', ') if user_companies else 'Nenhuma' }}</p>
+  <form method="post" action="/admin/users">
+    <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="active"><input type="hidden" name="user_id" value="{{ user.id }}">
+    <button name="value" value="{{ 'revoke' if user.active else 'grant' }}">{{ 'Desativar' if user.active else 'Ativar' }}</button>
+  </form>
+  <form method="post" action="/admin/users">
+    <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="password"><input type="hidden" name="user_id" value="{{ user.id }}">
+    <label>Nova senha <input name="password" type="password" required autocomplete="new-password"></label><button>Redefinir senha</button>
+  </form>
+  <form method="post" action="/admin/users">
+    <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="module"><input type="hidden" name="user_id" value="{{ user.id }}">
+    <label>Módulo <select name="module"><option value="vacations">Férias</option><option value="asos">ASO</option></select></label>
+    <button name="value" value="grant">Conceder</button><button name="value" value="revoke">Revogar</button>
+  </form>
+  <form method="post" action="/admin/users">
+    <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="company"><input type="hidden" name="user_id" value="{{ user.id }}">
+    <label>Empresa <select name="company" required><option value="">Selecione</option>{% for company in companies %}<option value="{{ company.id }}">{{ company.id }} — {{ company.name }}</option>{% endfor %}{% for company_id in user_companies if company_id not in company_ids %}<option value="{{ company_id }}">{{ company_id }} — não consta no snapshot</option>{% endfor %}</select></label>
+    <button name="value" value="grant">Conceder</button><button name="value" value="revoke">Revogar</button>
+  </form>
+</section>
+{% endfor %}
+{% endblock %}

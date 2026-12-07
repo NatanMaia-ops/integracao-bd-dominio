@@ -49,6 +49,7 @@ def settings(tmp_path):
         key_file=Path("unused"),
         known_hosts=Path("unused"),
         remote_directory="/private/inbox",
+        approved_companies=(1,),
     )
 
 
@@ -100,7 +101,7 @@ def test_daily_cli_extracts_once_and_closes_read_session(tmp_path, simulate_data
     assert "Pessoa Sintética" not in (tmp_path / "sender.status.json").read_text()
 
 
-def test_failed_transfer_resends_same_file_without_new_query(
+def test_failed_transfer_requires_reconciliation_without_new_query(
     tmp_path, simulate_database
 ):
     connection = MagicMock()
@@ -121,11 +122,10 @@ def test_failed_transfer_resends_same_file_without_new_query(
         == data["snapshot_id"]
     )
     transport.send.side_effect = None
-    result = sender.run_sender(
-        settings(tmp_path), connect_fn=connector, transport=transport
-    )
-    assert result.name == f"{data['snapshot_id']}.snapshot.json"
+    with pytest.raises(RuntimeError, match="reconciliação"):
+        sender.run_sender(settings(tmp_path), connect_fn=connector, transport=transport)
     connector.assert_called_once()
+    assert transport.send.call_count == 1
     assert len(list(tmp_path.glob("*.snapshot.json"))) == 1
 
 
@@ -166,6 +166,7 @@ def test_sender_lock_blocks_concurrent_run(tmp_path, simulate_database):
 @pytest.fixture
 def approved_environment(tmp_path, monkeypatch):
     values = {
+        "IBD_EXTRACTION_COMPANIES": "[1]",
         "IBD_DB_READ_ONLY_VERIFIED": "yes",
         "IBD_DB_SNAPSHOT_ISOLATION_VERIFIED": "yes",
         "IBD_DB_SERVER": "lab",

@@ -10,6 +10,7 @@ import pytest
 from fastapi.testclient import TestClient
 from pypdf import PdfReader
 
+from integracao_bd_dominio.aso_types import type_key
 from integracao_bd_dominio.web import create_app
 
 
@@ -43,6 +44,7 @@ def client(monkeypatch):
     monkeypatch.setenv("IBD_WEB_ENV", "development")
     monkeypatch.setenv("IBD_WEB_DATA_MODE", "demo")
     monkeypatch.setenv("IBD_WEB_USER", "filter-test")
+    monkeypatch.setenv("IBD_WEB_COMPANY_AUTHORIZATION", '{"filter-test":[1,2]}')
     monkeypatch.setenv("IBD_WEB_PASSWORD", "synthetic-password")
     monkeypatch.setenv(
         "IBD_WEB_SESSION_SECRET", "synthetic-filter-session-secret-over-32"
@@ -81,21 +83,26 @@ def assert_people(text, expected):
     assert actual == set(expected)
 
 
-@pytest.mark.parametrize("kind,people", [("vacations", "AB"), ("asos", "ABCD")])
+@pytest.mark.parametrize("kind,people", [("vacations", "AB"), ("asos", "AC")])
 @pytest.mark.parametrize("empty_form", [False, True])
 def test_absent_and_empty_filters_match_unfiltered_html_and_pdf(
     client, kind, people, empty_form
 ):
+    if kind == "asos":
+        people = ""
     params = {"company": "", "status": ""} if empty_form else {}
     if kind == "asos" and empty_form:
-        params.update(type="", expiration_from="", expiration_to="")
+        params.update(type_key="", expiration_from="", expiration_to="")
     response = client.get(f"/{kind}", params=params)
     assert response.status_code == 200
     assert_people(response.text, people)
     form = FilterForm(response.text)
     assert all(value == "" for value in form.fields.values())
     assert parse_qs(urlsplit(form.export_url).query, keep_blank_values=True) == {
-        key: [value] for key, value in params.items()
+        key: [value]
+        for key, value in (
+            {**params, "type_key": ""} if kind == "asos" else params
+        ).items()
     }
     assert_people(pdf_text(client.get(form.export_url)), people)
 
@@ -108,11 +115,11 @@ def test_absent_and_empty_filters_match_unfiltered_html_and_pdf(
         ("vacations", {"company": "1", "status": "próximas do prazo"}, "A"),
         ("vacations", {"company": "1", "status": "no prazo"}, ""),
         ("asos", {"company": "1"}, "AC"),
-        ("asos", {"type": "Tipo fictício Y"}, "CD"),
-        ("asos", {"status": "vencido"}, "A"),
-        ("asos", {"expiration_from": "today"}, "C"),
-        ("asos", {"expiration_to": "today"}, "AD"),
-        ("asos", {"expiration_from": "today", "expiration_to": "in_30_days"}, "C"),
+        ("asos", {"company": "1", "type": "Tipo fictício Y"}, "C"),
+        ("asos", {"company": "1", "status": "vencido"}, "A"),
+        ("asos", {"company": "1", "expiration_from": "today"}, "C"),
+        ("asos", {"company": "1", "expiration_to": "today"}, "A"),
+        ("asos", {"company": "1", "expiration_from": "today", "expiration_to": "in_30_days"}, "C"),
         (
             "asos",
             {
@@ -133,16 +140,21 @@ def test_individual_and_combined_filters_preserve_form_and_pdf(
         "today": date.today().isoformat(),
         "in_30_days": (date.today() + timedelta(days=30)).isoformat(),
     }
-    filters = {key: dates.get(value, value) for key, value in filters.items()}
+    filters = {
+        ("type_key" if key == "type" else key): (
+            type_key(value) if key == "type" else dates.get(value, value)
+        )
+        for key, value in filters.items()
+    }
     params = {"company": "", "status": ""}
     if kind == "asos":
-        params.update(type="", expiration_from="", expiration_to="")
+        params.update(type_key="", expiration_from="", expiration_to="")
     params.update(filters)
     response = client.get(f"/{kind}", params=params)
     assert response.status_code == 200
     assert_people(response.text, people)
     form = FilterForm(response.text)
-    assert form.fields == params
+    assert form.fields == {**params, "branch": ""}
     assert_people(pdf_text(client.get(form.export_url)), people)
 
 

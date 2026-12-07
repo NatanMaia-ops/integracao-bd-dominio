@@ -3,6 +3,8 @@
 import argparse
 import ctypes
 import errno
+import hashlib
+import hmac
 import json
 import os
 import re
@@ -17,17 +19,20 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Protocol
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from integracao_bd_dominio import incidents
+from integracao_bd_dominio.config import executable_extraction_scope, snapshot_v3_enabled
 from integracao_bd_dominio.extractor import extract_snapshot, write_snapshot
 from integracao_bd_dominio.limits import data_limits
 from integracao_bd_dominio.snapshots import (
+    SnapshotRejected,
     _sqlite_read_gid,
     database_path,
     import_snapshot,
     load_snapshot,
     read_snapshot_file,
+    recorded_sha256,
     timestamp_is_future,
     validate_snapshot,
 )
@@ -89,6 +94,7 @@ class ReceiverLayout:
     control: Path
     file_uid: int | None
     shared_gid: int | None = None
+    custody_directory: Path | None = None
 
     @property
     def shared(self):
@@ -208,7 +214,20 @@ def receiver_layout(directory):
         if legacy is not None and (os.name == "nt" or legacy.st_uid == os.getuid()):
             # Uma versão anterior pode estar em execução com o lock no inbox.
             raise RuntimeError("Lock legado do receptor presente no inbox")
-    return ReceiverLayout(inbox, control, file_uid, shared_gid)
+    custody_value = os.environ.get('IBD_RECEIVER_CUSTODY_DIR')
+    custody = None
+    if custody_value:
+        raw_custody = Path(custody_value).expanduser()
+        if raw_custody.is_symlink():
+            raise ValueError('Diretório de custódia inválido')
+        custody = _private_directory(raw_custody)
+        if any(custody == other or custody in other.parents or other in custody.parents for other in (inbox, control)):
+            raise ValueError('Custódia deve ser separada da inbox e dos incidentes')
+        if os.name != 'nt':
+            info = custody.stat()
+            if info.st_uid != os.getuid() or info.st_mode & 0o077:
+                raise ValueError('Permissões de custódia inválidas')
+    return ReceiverLayout(inbox, control, file_uid, shared_gid, custody)
 
 
 _READ_FLAGS = (
@@ -235,7 +254,69 @@ def _fingerprint(info):
     )
 
 
-def _read_received(path, layout, before):
+def _manifest_path(path):
+    return path.with_name(path.name + ".manifest.json")
+
+
+def _no_duplicate_keys(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("Campo duplicado no manifesto")
+        result[key] = value
+    return result
+
+
+def _manifest(content, snapshot, filename):
+    return {"manifest_version": 1, "snapshot_id": snapshot["snapshot_id"],
+            "snapshot_version": snapshot["version"], "filename": filename,
+            "sha256": hashlib.sha256(content).hexdigest()}
+
+
+def _verify_manifest(raw, content, snapshot, filename):
+    if len(raw) > 2048:
+        raise ValueError("Manifesto excede limite")
+    record = json.loads(raw, object_pairs_hook=_no_duplicate_keys)
+    expected = _manifest(content, snapshot, filename)
+    if (type(record) is not dict or set(record) != set(expected)
+            or type(record["manifest_version"]) is not int
+            or type(record["snapshot_version"]) is not int
+            or any(type(record[key]) is not str for key in ("snapshot_id", "filename", "sha256"))
+            or not re.fullmatch(r"[0-9a-f]{64}", record["sha256"])
+            or any(record[key] != value for key, value in expected.items() if key != "sha256")
+            or not hmac.compare_digest(record["sha256"], expected["sha256"])):
+        raise ValueError("Manifesto de integridade inválido")
+
+
+def _local_pair(path, snapshot_id, *, create=False, allow_v3=False):
+    if path.is_symlink() or not path.is_file():
+        raise ValueError("Snapshot local inválido")
+    if path.stat().st_size > data_limits().snapshot_bytes:
+        raise ValueError("Tamanho do snapshot excedido")
+    content = path.read_bytes()
+    if len(content) > data_limits().snapshot_bytes:
+        raise ValueError("Tamanho do snapshot excedido")
+    snapshot = validate_snapshot(json.loads(content), allow_v3=allow_v3)
+    if snapshot["snapshot_id"] != snapshot_id or path.name != f"{snapshot_id}.snapshot.json":
+        raise ValueError("Identidade do snapshot divergente")
+    manifest_path = _manifest_path(path)
+    if create:
+        raw = (json.dumps(_manifest(content, snapshot, path.name), separators=(",", ":"),
+                          ensure_ascii=True) + "\n").encode("ascii")
+        fd = os.open(manifest_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o600)
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(raw)
+            stream.flush()
+            os.fsync(stream.fileno())
+    if manifest_path.is_symlink() or not manifest_path.is_file():
+        raise ValueError("Manifesto local ausente ou inválido")
+    if manifest_path.stat().st_size > 2048:
+        raise ValueError("Manifesto excede limite")
+    _verify_manifest(manifest_path.read_bytes(), content, snapshot, path.name)
+    return manifest_path
+
+
+def _read_received(path, layout, before, *, allow_v3=False):
     """Lê uma única vez pelo descritor validado e devolve os dados validados.
 
     O remetente pode alterar o próprio arquivo; por isso a validação de esquema
@@ -267,10 +348,213 @@ def _read_received(path, layout, before):
         raise ValueError("Tamanho do snapshot excedido")
     if len(content) != opened.st_size or _fingerprint(after) != _fingerprint(opened):
         raise ValueError("Snapshot alterado durante a leitura")
-    data = validate_snapshot(json.loads(content))
+    data = validate_snapshot(json.loads(content), allow_v3=allow_v3)
     if path.name != f"{data['snapshot_id']}.snapshot.json":
         raise ValueError("Nome do snapshot inconsistente")
-    return data
+    manifest_path = _manifest_path(path)
+    manifest_before = manifest_path.lstat()
+    layout.check_file(manifest_before)
+    manifest_fd = os.open(manifest_path, _READ_FLAGS)
+    try:
+        manifest_opened = os.fstat(manifest_fd)
+        layout.check_file(manifest_opened)
+        if _fingerprint(manifest_opened) != _fingerprint(manifest_before) or manifest_opened.st_size > 2048:
+            raise ValueError("Manifesto alterado ou excede limite")
+        raw = os.read(manifest_fd, 2049)
+        manifest_after = os.fstat(manifest_fd)
+    finally:
+        os.close(manifest_fd)
+    if len(raw) != manifest_opened.st_size or _fingerprint(manifest_after) != _fingerprint(manifest_opened):
+        raise ValueError("Manifesto alterado durante leitura")
+    _verify_manifest(raw, content, data, path.name)
+    return data, hashlib.sha256(content).hexdigest()
+
+
+_ATTEMPT_NAME = re.compile(r"attempt-[0-9a-f]{32}")
+# Estados registrados por tentativa na custódia; os terminais nunca são reprocessados.
+_TERMINAL_STATES = ("imported", "duplicate", "superseded", "rejected")
+
+
+def _write_private(path, contents):
+    """Cria um arquivo privado novo; nunca sobrescreve uma entrada existente."""
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o600)
+    with os.fdopen(fd, "wb") as stream:
+        stream.write(contents)
+        stream.flush()
+        os.fsync(stream.fileno())
+
+
+def _custody_root(layout):
+    """Área privada do importador com os bytes recebidos e a decisão de cada tentativa."""
+    # A separação de identidades e o controle privado são obrigatórios em POSIX.
+    if layout.control == layout.inbox or (os.name != "nt" and not layout.shared):
+        raise ValueError("Custódia privada com identidade separada não configurada")
+    folder = layout.custody_directory or (layout.control / "custody")
+    folder.mkdir(mode=0o700, exist_ok=True)
+    info = folder.lstat()
+    if incidents._is_link(info) or not stat.S_ISDIR(info.st_mode):
+        raise ValueError("Custódia inválida")
+    if os.name != "nt" and (info.st_uid != os.getuid() or info.st_mode & 0o077):
+        raise ValueError("Permissões da custódia inválidas")
+    return folder
+
+
+def _custody_state(target):
+    """None (sem custódia), 'copied', 'validated' ou um estado terminal."""
+    info = incidents._entry(target)
+    if info is None:
+        return None
+    if incidents._is_link(info) or not stat.S_ISDIR(info.st_mode):
+        raise ValueError("Entrada de custódia inválida")
+    names = set(os.listdir(target))
+    for state in _TERMINAL_STATES:
+        if f"{state}.json" in names:
+            return state
+    return "validated" if "validated.json" in names else "copied"
+
+
+def _custody_record(target, state, **fields):
+    # Somente identificadores, hash e códigos de motivo: nenhum dado de funcionário.
+    payload = {"state": state, "at": datetime.now(UTC).isoformat(), **fields}
+    raw = json.dumps(payload, separators=(",", ":"), sort_keys=True, ensure_ascii=True) + "\n"
+    _write_private(target / f"{state}.json", raw.encode("ascii"))
+
+
+def _reject_attempt(custody, name, reason):
+    """Registra a rejeição sem copiar conteúdo; a tentativa original fica intacta."""
+    target = custody / name
+    try:
+        target.mkdir(mode=0o700)
+    except FileExistsError:
+        return  # Outro processamento já registrou esta tentativa.
+    _custody_record(target, "rejected", reason=reason)
+    _flush_rename(custody)
+
+
+def _take_custody(layout, custody, attempt):
+    """Copia uma tentativa concluída para a custódia, de forma atômica.
+
+    Devolve None (pendente ou já registrada por outro processamento), 'rejected'
+    ou 'inspection'. A cópia é publicada por rename de um diretório temporário
+    privado e nunca substitui uma entrada de custódia existente.
+    """
+    try:
+        entries = _read_attempt_entries(layout, attempt)
+    except FileNotFoundError:
+        return None  # Removida pelo remetente entre a listagem e a leitura.
+    except NonRegularEntry:
+        _reject_attempt(custody, attempt.name, "unsafe_entry")
+        return "inspection"
+    except _REJECTABLE:
+        _reject_attempt(custody, attempt.name, "invalid_attempt")
+        return "rejected"
+    if entries is None:
+        return None
+    name, content, manifest = entries
+    temporary = Path(tempfile.mkdtemp(prefix=".incoming-", dir=custody))
+    try:
+        if os.name != "nt":
+            temporary.chmod(0o700)
+        _write_private(temporary / name, content)
+        _write_private(temporary / (name + ".manifest.json"), manifest)
+        _flush_rename(temporary)
+        try:
+            os.rename(temporary, custody / attempt.name)
+        except OSError:
+            if incidents._entry(custody / attempt.name) is None:
+                raise
+            return None  # Já custodiada por outro processamento; não substituir.
+        _flush_rename(custody)
+        return "copied"
+    finally:
+        # Remove somente a cópia temporária deste processo, quando não publicada.
+        if incidents._entry(temporary) is not None:
+            for child in os.listdir(temporary):
+                (temporary / child).unlink()
+            temporary.rmdir()
+
+
+def _read_custody(target, *, allow_v3=False):
+    """Valida e devolve os bytes custodiados; nunca relê a entrada SFTP."""
+    names = [name for name in os.listdir(target) if incidents.is_snapshot_name(name)]
+    if len(names) != 1:
+        raise ValueError("Custódia sem snapshot único")
+    path = target / names[0]
+    private = ReceiverLayout(target, target, os.getuid() if os.name != "nt" else None)
+    return _read_received(path, private, path.lstat(), allow_v3=allow_v3)
+
+
+def _read_attempt_entries(layout, attempt):
+    """Lê snapshot, manifesto e marcador de uma tentativa concluída.
+
+    Devolve None enquanto o marcador não existir. O marcador indica apenas que
+    o remetente terminou de publicar; não comprova integridade nem autenticidade.
+    """
+    if not _ATTEMPT_NAME.fullmatch(attempt.name):
+        raise ValueError("Nome de tentativa inválido")
+    info = attempt.lstat()
+    if not stat.S_ISDIR(info.st_mode) or stat.S_ISLNK(info.st_mode):
+        raise NonRegularEntry("Tentativa não é diretório seguro")
+    if os.name != "nt" and (info.st_uid != layout.file_uid or info.st_mode & 0o022):
+        raise ValueError("Proprietário ou permissões da tentativa inválidos")
+    flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    directory_fd = os.open(attempt, flags) if os.name != "nt" else None
+    try:
+        if directory_fd is not None:
+            if not os.path.samestat(info, os.fstat(directory_fd)):
+                raise ValueError("Tentativa substituída")
+            names = os.listdir(directory_fd)
+        else:
+            names = os.listdir(attempt)
+        if "ready" not in names:
+            return None
+        snapshots = [name for name in names if incidents.is_snapshot_name(name)]
+        if len(snapshots) != 1:
+            raise ValueError("Estrutura de tentativa inválida")
+        name = snapshots[0]
+        manifest_name = name + ".manifest.json"
+        if set(names) != {name, manifest_name, "ready"}:
+            raise ValueError("Estrutura de tentativa inválida")
+
+        def read_entry(entry, limit):
+            # Valida o tipo antes de abrir: entradas não regulares nunca são abertas.
+            if directory_fd is None:
+                before = (attempt / entry).lstat()
+                layout.check_file(before)
+                descriptor = os.open(attempt / entry, _READ_FLAGS)
+            else:
+                before = os.stat(entry, dir_fd=directory_fd, follow_symlinks=False)
+                layout.check_file(before)
+                descriptor = os.open(entry, _READ_FLAGS, dir_fd=directory_fd)
+            try:
+                opened = os.fstat(descriptor)
+                layout.check_file(opened)
+                if _fingerprint(before) != _fingerprint(opened) or opened.st_size > limit:
+                    raise ValueError("Arquivo da tentativa inválido")
+                parts, remaining = [], limit + 1
+                while remaining:
+                    part = os.read(descriptor, min(remaining, 1024 * 1024))
+                    if not part:
+                        break
+                    parts.append(part)
+                    remaining -= len(part)
+                after = os.fstat(descriptor)
+            finally:
+                os.close(descriptor)
+            data = b"".join(parts)
+            if len(data) != opened.st_size or len(data) > limit or _fingerprint(after) != _fingerprint(opened):
+                raise ValueError("Arquivo da tentativa alterado durante leitura")
+            return data
+
+        content = read_entry(name, data_limits().snapshot_bytes)
+        manifest = read_entry(manifest_name, 2048)
+        marker = read_entry("ready", 2048)
+        if marker != manifest:
+            raise ValueError("Marcador de tentativa inconsistente")
+        return name, content, manifest
+    finally:
+        if directory_fd is not None:
+            os.close(directory_fd)
 
 
 def _process_running(pid):
@@ -377,6 +661,11 @@ class SFTPTransportError(RuntimeError):
         self.code = code
 
 
+def _require_sftp_custody():
+    """Bloqueia envio até custódia e ciclo de vida do processo serem comprovados."""
+    raise SFTPTransportError("custody_unverified")
+
+
 def _known_program_data():
     shell = ctypes.WinDLL("shell32", winmode=0x800)
     ole = ctypes.WinDLL("ole32", winmode=0x800)
@@ -468,6 +757,7 @@ class SFTPTransport:
         remote_directory,
         executable="sftp",
         isolated_ssh=False,
+        allow_v3=False,
     ):
         if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.-]*", host) or not re.fullmatch(
             r"[A-Za-z_][A-Za-z0-9_-]*", user
@@ -497,6 +787,9 @@ class SFTPTransport:
             executable,
         )
         self.isolated_ssh = isolated_ssh
+        if type(allow_v3) is not bool:
+            raise ValueError("Autorização v3 inválida")
+        self.allow_v3 = allow_v3
 
     def send(self, local_file: Path, snapshot_id: str) -> None:
         if (
@@ -509,11 +802,23 @@ class SFTPTransport:
             or not local_file.is_file()
         ):
             raise ValueError("Caminho local inválido")
-        remote_final = f"{self.remote_directory}/{local_file.name}"
-        remote_temporary = f"{remote_final}.part"
+        manifest_path = _local_pair(local_file, snapshot_id, allow_v3=self.allow_v3)
+        temporary_directory = f"{self.remote_directory}/attempt-{uuid4().hex}"
+        remote_snapshot = f"{temporary_directory}/{local_file.name}"
+        remote_manifest = remote_snapshot + ".manifest.json"
         # A opção -b usa stdin; sem shell e sem interpolação de credenciais.
         source = local_file.as_posix() if self.isolated_ssh else local_file
-        batch = f'put "{source}" "{remote_temporary}"\nrename "{remote_temporary}" "{remote_final}"\n'
+        manifest_source = manifest_path.as_posix() if self.isolated_ssh else manifest_path
+        batch = (
+            f'mkdir "{temporary_directory}"\n'
+            f'put "{source}" "{remote_snapshot}"\n'
+            f'chmod 0640 "{remote_snapshot}"\n'
+            f'put "{manifest_source}" "{remote_manifest}"\n'
+            f'chmod 0640 "{remote_manifest}"\n'
+            f'put "{manifest_source}" "{temporary_directory}/ready.part"\n'
+            f'chmod 0640 "{temporary_directory}/ready.part"\n'
+            f'rename "{temporary_directory}/ready.part" "{temporary_directory}/ready"\n'
+        )
         known_hosts = (
             f'"{self.known_hosts.as_posix()}"'
             if self.isolated_ssh
@@ -576,6 +881,9 @@ class SFTPTransport:
                         "environment", getattr(error, "winerror", None) or error.errno
                     ) from None
             process_options.update(cwd=binary_directory, env=environment, shell=False)
+        # Não iniciar OpenSSH enquanto não for possível manter a custódia dos
+        # bytes validados até o encerramento confirmado de toda a árvore.
+        _require_sftp_custody()
         try:
             result = subprocess.run(
                 command,
@@ -596,11 +904,11 @@ class SFTPTransport:
             raise SFTPTransportError("exit", result.returncode)
 
 
-def _publish_and_send(snapshot, transport, output_directory):
+def _publish_and_send(snapshot, transport, output_directory, *, allow_v3=False):
     path = None
     try:
-        path = write_snapshot(snapshot, output_directory)
-        transport.send(path, snapshot["snapshot_id"])
+        path = write_snapshot(snapshot, output_directory, **({'allow_v3': True} if allow_v3 else {}))
+        _local_pair(path, snapshot["snapshot_id"], create=True, allow_v3=allow_v3)
     except Exception:
         _status(
             output_directory,
@@ -609,19 +917,34 @@ def _publish_and_send(snapshot, transport, output_directory):
             snapshot["snapshot_id"] if path is not None else None,
         )
         raise
-    _status(output_directory, "sender", "sent", snapshot["snapshot_id"])
+    # Registrar antes de chamar o transporte, inclusive para interrupções.
+    _status(output_directory, "sender", "reconciliation_required", snapshot["snapshot_id"])
+    transport.send(path, snapshot["snapshot_id"])
+    _status(output_directory, "sender", "published_unconfirmed", snapshot["snapshot_id"])
     return path
 
 
-def send_snapshot(connection, transport: Transport, output_directory, *, extract=None):
+def send_snapshot(connection, transport: Transport, output_directory, *, extract=None, approved_companies=None):
     """Extrai, publica localmente e envia; conexão é fornecida pelo chamador."""
+    scope = executable_extraction_scope(approved_companies)
     with exclusive_run(output_directory, "sender"):
+        previous = _sender_status(_private_directory(output_directory))
+        if previous is None and any(Path(output_directory).glob("*.snapshot.json")):
+            raise RuntimeError("Snapshot sem status exige reconciliação")
+        if previous is not None:
+            status = previous[0]
+            if (status["status"] in {"reconciliation_required", "published_unconfirmed"}
+                    or (status["status"] == "failed" and status.get("snapshot_id"))):
+                raise RuntimeError("Envio pendente de reconciliação")
         try:
             snapshot = (
                 extract(connection)
                 if extract is not None
-                else extract_snapshot(connection)
+                else extract_snapshot(connection, approved_companies=scope)
             )
+            validate_snapshot(snapshot)
+            if {row["codi_emp"] for row in snapshot["companies"]} != set(scope):
+                raise ValueError("Snapshot incompatível com escopo aprovado")
         except Exception:
             _status(output_directory, "sender", "failed")
             raise
@@ -635,7 +958,7 @@ def _sender_status(directory):
     if path.is_symlink() or path.stat().st_size > 4096:
         raise ValueError("Status do remetente inválido")
     data = json.loads(path.read_bytes())
-    if not isinstance(data, dict) or data.get("status") not in {"sent", "failed"}:
+    if not isinstance(data, dict) or data.get("status") not in {"sent", "failed", "published_unconfirmed", "reconciliation_required"}:
         raise ValueError("Status do remetente inválido")
     snapshot_id = data.get("snapshot_id")
     if snapshot_id is not None and (
@@ -660,6 +983,9 @@ def run_daily_sender(
     state_guard=nullcontext,
     read_pending=read_snapshot_file,
     recover_stale=True,
+    expected_snapshot_version=None,
+    snapshot_guard=None,
+    allow_v3=False,
 ):
     """Executa uma carga por dia UTC e reenvia o arquivo de falha antes de extrair."""
     directory = _private_directory(output_directory)
@@ -670,32 +996,41 @@ def run_daily_sender(
         if proceed is False:
             return None
         previous = _sender_status(directory)
+        if previous is None and any(directory.glob("*.snapshot.json")):
+            raise RuntimeError("Snapshot sem status exige reconciliação")
         if previous is not None:
             status, at = previous
-            if status["status"] == "sent" and at.date() == datetime.now(UTC).date():
+            if status["status"] == "reconciliation_required":
+                raise RuntimeError("Envio pendente de reconciliação; reenvio automático bloqueado")
+            # Publicado e ainda não confirmado conta como a carga do dia: não reenviar
+            # nem extrair de novo. A pendência local permanece até a reconciliação.
+            if status["status"] in {"sent", "published_unconfirmed"} and at.date() == datetime.now(UTC).date():
+                if expected_snapshot_version is not None:
+                    snapshot_id = status.get("snapshot_id")
+                    if not snapshot_id:
+                        raise ValueError("Versão do envio anterior não comprovada")
+                    prior = read_pending(directory / f"{snapshot_id}.snapshot.json")
+                    if snapshot_guard is not None:
+                        snapshot_guard(prior)
+                    if prior["snapshot_id"] != snapshot_id or prior["version"] != expected_snapshot_version:
+                        raise ValueError("Versão do envio anterior divergente")
                 return None
+            if status["status"] == "published_unconfirmed":
+                raise RuntimeError("Publicação pendente de reconciliação")
+            # Registros legados não distinguem falha antes ou depois da publicação.
             if status["status"] == "failed" and status.get("snapshot_id"):
-                snapshot_id = status["snapshot_id"]
-                if not re.fullmatch(r"[0-9a-f-]{36}", snapshot_id):
-                    raise ValueError("Identificador pendente inválido")
-                path = directory / f"{snapshot_id}.snapshot.json"
-                data = read_pending(path)
-                if data["snapshot_id"] != snapshot_id:
-                    raise ValueError("Snapshot pendente inválido")
-                try:
-                    transport.send(path, snapshot_id)
-                except Exception:
-                    _status(directory, "sender", "failed", snapshot_id)
-                    raise
-                _status(directory, "sender", "sent", snapshot_id)
-                return path
+                raise RuntimeError("Falha anterior com resultado remoto incerto; reconciliação necessária")
         try:
             with connection_factory() as connection:
                 snapshot = extract(connection)
+                if snapshot_guard is not None:
+                    snapshot_guard(snapshot)
+                if expected_snapshot_version is not None and snapshot.get("version") != expected_snapshot_version:
+                    raise ValueError("Versão extraída divergente")
         except Exception:
             _status(directory, "sender", "failed")
             raise
-        return _publish_and_send(snapshot, transport, directory)
+        return _publish_and_send(snapshot, transport, directory, allow_v3=allow_v3)
 
 
 def _quarantine_directory(control):
@@ -818,6 +1153,14 @@ def _received_or_reject(path, layout, counters):
     before = incidents._entry(path)
     if before is None:
         return None
+    # O emissor publica o nome por hard link e remove apenas seu temporário.
+    # Durante essa janela, aguardar a próxima varredura, sem quarentena.
+    manifest_info = incidents._entry(_manifest_path(path))
+    if manifest_info is None:
+        counters["inspection"] += 1
+        return None
+    if os.name != "nt" and (before.st_nlink != 1 or manifest_info.st_nlink != 1):
+        return None
     try:
         return _read_received(path, layout, before)
     except FileNotFoundError:
@@ -857,6 +1200,7 @@ def _received_or_reject(path, layout, counters):
 
 def import_inbox(inbox_directory, database):
     """Importa arquivos publicados; o SQLite preserva o último conjunto válido."""
+    allow_v3 = snapshot_v3_enabled()
     layout = receiver_layout(inbox_directory)
     db = database_path(database)
     with exclusive_run(layout.control, "receiver"):
@@ -867,46 +1211,116 @@ def import_inbox(inbox_directory, database):
         pending = incidents.pending_quarantines(layout.control)
         try:
             blocked = _recover_quarantines(layout, counters, pending)
+            # Falhas de ambiente não podem virar rejeição permanente de uma tentativa.
+            if not db.parent.is_dir():
+                raise ValueError("Diretório do SQLite não existe")
+            _sqlite_read_gid()
             candidates = []
-            for path in sorted(layout.inbox.glob("*.snapshot.json")):
-                if path.name in blocked:
+            custody = None
+            for path in sorted(layout.inbox.iterdir()):
+                if not path.name.startswith("attempt-"):
+                    continue  # Entradas fora do protocolo não são elegíveis.
+                if not _ATTEMPT_NAME.fullmatch(path.name):
+                    counters["inspection"] += 1  # Nome não seguro: não vira caminho de custódia.
                     continue
-                if not incidents.is_snapshot_name(path.name):
-                    # Não persistir nomes livres enviados por terceiros.
-                    counters["inspection"] += 1
+                if custody is None:
+                    custody = _custody_root(layout)
+                target = custody / path.name
+                state = _custody_state(target)
+                if state in _TERMINAL_STATES:
                     continue
-                data = _received_or_reject(path, layout, counters)
-                if data is not None:
-                    generated = datetime.fromisoformat(data["generated_at"])
-                    candidates.append((generated, path))
-            for _, path in sorted(candidates):
-                # Nova leitura completa: o arquivo pode ter mudado desde a ordenação.
-                data = _received_or_reject(path, layout, counters)
-                if data is None:
+                if state is None:
+                    outcome = _take_custody(layout, custody, path)
+                    if outcome in ("rejected", "inspection"):
+                        counters[outcome] += 1
+                    if outcome != "copied":
+                        continue
+                    state = "copied"
+                try:
+                    data, verified_sha256 = _read_custody(target, allow_v3=allow_v3)
+                except _REJECTABLE:
+                    _custody_record(target, "rejected", reason="invalid_snapshot")
+                    counters["rejected"] += 1
                     continue
-                current = load_snapshot(db)
+                if state == "copied":
+                    _custody_record(target, "validated", snapshot_id=data["snapshot_id"],
+                                    sha256=verified_sha256, version=data["version"])
+                else:
+                    record = json.loads((target / "validated.json").read_bytes())
+                    if record.get("sha256") != verified_sha256 or record.get("snapshot_id") != data["snapshot_id"]:
+                        _custody_record(target, "rejected", reason="custody_changed")
+                        counters["rejected"] += 1
+                        continue
+                receipt_directory = os.environ.get('IBD_CUSTODY_RECEIPTS_DIR')
+                if receipt_directory:
+                    from integracao_bd_dominio import custody_receipts
+                    manifest_bytes = (target / (data['snapshot_id'] + '.snapshot.json.manifest.json')).read_bytes()
+                    custody_receipts.publish(receipt_directory, path.name, data['snapshot_id'],
+                                             verified_sha256, hashlib.sha256(manifest_bytes).hexdigest())
+                generated = datetime.fromisoformat(data["generated_at"])
+                candidates.append((generated, path.name, target, data, verified_sha256))
+            for _, _, target, data, verified_sha256 in sorted(candidates, key=lambda item: (item[0], item[1])):
+                recorded = recorded_sha256(db, data["snapshot_id"])
+                if recorded is not None:
+                    if hmac.compare_digest(recorded, verified_sha256):
+                        # Reenvio equivalente, ou recuperação após commit sem registro local.
+                        _custody_record(target, "duplicate", snapshot_id=data["snapshot_id"])
+                    else:
+                        _custody_record(target, "rejected", reason="uuid_hash_conflict",
+                                        snapshot_id=data["snapshot_id"])
+                        counters["rejected"] += 1
+                    continue
+                current = load_snapshot(db, allow_v3=allow_v3)
                 if (
                     current is not None
                     and data["snapshot_id"] != current["snapshot_id"]
                 ):
                     candidate_time = datetime.fromisoformat(data["generated_at"])
+                    stale = False
                     if timestamp_is_future(current["generated_at"]):
                         floor = datetime.fromisoformat(
                             current["imported_at"]
                         ) - timedelta(seconds=data_limits().future_seconds)
-                        if candidate_time < floor:
-                            continue
-                    elif candidate_time <= datetime.fromisoformat(
-                        current["generated_at"]
-                    ):
+                        stale = candidate_time < floor
+                    else:
+                        stale = candidate_time <= datetime.fromisoformat(
+                            current["generated_at"]
+                        )
+                    if stale:
+                        _custody_record(target, "superseded", snapshot_id=data["snapshot_id"])
                         continue
-                if import_snapshot(db, data):
+                try:
+                    changed = import_snapshot(db, data, verified_sha256=verified_sha256, allow_v3=allow_v3)
+                except SnapshotRejected as error:
+                    # Recusa determinística dos mesmos bytes: não repetir a cada ciclo.
+                    # Ambiente, versão do SQLite ou programação seguem como falha.
+                    _custody_record(target, "rejected", reason=error.reason,
+                                    snapshot_id=data["snapshot_id"])
+                    counters["rejected"] += 1
+                    continue
+                except Exception:
+                    try:
+                        from integracao_bd_dominio.snapshots import record_import_failure
+                        record_import_failure(db)
+                    except Exception:
+                        pass  # O erro original de importação tem precedência.
+                    raise
+                # O commit SQLite já ocorreu; uma falha aqui é recuperada como duplicata.
+                _custody_record(target, "imported" if changed else "duplicate",
+                                snapshot_id=data["snapshot_id"])
+                if changed:
                     imported += 1
         except Exception:
             _status(layout.control, "receiver", "failed")
             raise
-        current = load_snapshot(db)
+        current = load_snapshot(db, allow_v3=allow_v3)
         problems = counters["rejected"] + counters["inspection"]
+        if counters["rejected"]:
+            try:
+                from integracao_bd_dominio.snapshots import record_import_failure
+                record_import_failure(db)
+            except Exception:
+                pass  # O status privado do receptor ainda registra a rejeição.
         _status(
             layout.control,
             "receiver",

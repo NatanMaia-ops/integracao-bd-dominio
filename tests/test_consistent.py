@@ -19,13 +19,13 @@ def connection_with_isolation(value="snapshot"):
     return connection
 
 
-def test_odbc_attribute_and_three_checks_on_same_connection():
-    connection = connection_with_isolation()
+def test_sap_odbc_attribute_and_three_checks_on_same_connection():
+    connection = connection_with_isolation("Snapshot")
     extract = MagicMock(return_value={"ok": True})
 
     assert extract_consistently(connection, extract=extract) == {"ok": True}
 
-    connection.set_attr.assert_called_once_with(pyodbc.SQL_ATTR_TXN_ISOLATION, 32)
+    connection.set_attr.assert_called_once_with(1908, 32)
     assert connection.autocommit is False
     assert (
         connection.cursor.return_value.execute.call_args_list
@@ -56,14 +56,17 @@ def test_odbc_failure_is_masked_and_rolled_back(operation):
         if operation == "set_attr"
         else getattr(connection.cursor.return_value, operation)
     )
-    target.side_effect = RuntimeError("PWD=synthetic-secret")
+    target.side_effect = pyodbc.Error("HY024", "PWD=synthetic-secret")
+    extract = MagicMock()
 
     with pytest.raises(RuntimeError) as error:
-        extract_consistently(connection, extract=MagicMock())
+        extract_consistently(connection, extract=extract)
 
     assert "synthetic-secret" not in str(error.value)
     assert error.value.__cause__ is None
     assert error.value.__context__ is None
+    connection.set_attr.assert_called_once_with(1908, 32)
+    extract.assert_not_called()
     connection.rollback.assert_called_once()
 
 
@@ -162,7 +165,7 @@ def test_extraction_and_rollback_failures_keep_safe_diagnostics():
 
 
 @pytest.mark.parametrize("failure", ["final", "rollback", "close", "all"])
-def test_failed_session_never_reaches_snapshot_publication(monkeypatch, failure):
+def test_failed_session_never_reaches_snapshot_publication(monkeypatch, failure, tmp_path):
     connection = connection_with_isolation()
     if failure in {"final", "all"}:
         connection.cursor.return_value.fetchone.side_effect = [
@@ -177,7 +180,7 @@ def test_failed_session_never_reaches_snapshot_publication(monkeypatch, failure)
     transport = MagicMock()
     publish = MagicMock()
     status = MagicMock()
-    output = object()
+    output = tmp_path
     monkeypatch.setattr(sync, "_private_directory", lambda _: output)
     monkeypatch.setattr(sync, "exclusive_run", lambda *_args, **_kwargs: nullcontext())
     monkeypatch.setattr(sync, "_sender_status", lambda _: None)

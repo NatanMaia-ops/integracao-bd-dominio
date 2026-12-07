@@ -1,10 +1,80 @@
 import os
+import json
 import re
 from dataclasses import dataclass, field
 from ipaddress import IPv4Address
 from unicodedata import category
 
 SQL_ANYWHERE_DRIVER = "SQL Anywhere 17"
+
+
+def snapshot_v3_enabled():
+    value = os.environ.get("IBD_ALLOW_SNAPSHOT_V3", "no")
+    if value not in ("yes", "no"):
+        raise ValueError("IBD_ALLOW_SNAPSHOT_V3 deve ser yes ou no")
+    return value == "yes"
+
+
+def validate_extraction_companies(value):
+    """Escopo administrativo explícito; não reutiliza autorização web."""
+    if (type(value) not in (list, tuple) or not value or len(value) > 1000
+            or any(type(item) is not int or item < 0 for item in value)
+            or len(set(value)) != len(value)):
+        raise ValueError("Escopo de empresas para extração inválido")
+    return tuple(value)
+
+
+class AllCompaniesNotImplemented(ValueError):
+    """A descoberta integral ainda não está disponível para execução."""
+
+
+@dataclass(frozen=True)
+class ExtractionScope:
+    mode: str
+    companies: tuple[int, ...] | None
+
+    def __post_init__(self):
+        if self.mode == "list":
+            object.__setattr__(self, "companies", validate_extraction_companies(self.companies))
+        elif self.mode != "all" or self.companies is not None:
+            raise ValueError("Escopo de empresas para extração inválido")
+
+    def require_executable_list(self):
+        if self.mode == "all":
+            raise AllCompaniesNotImplemented("Escopo all indisponível: descoberta de empresas ainda não implementada")
+        return self.companies
+
+
+def extraction_scope_from_env():
+    """Ausência de modo mantém exclusivamente a lista legada, nunca descoberta."""
+    mode = os.environ.get("IBD_EXTRACTION_SCOPE_MODE")
+    raw = os.environ.get("IBD_EXTRACTION_COMPANIES")
+    if mode == "all":
+        if raw is not None:
+            raise ValueError("Escopo all incompatível com lista de empresas configurada")
+        return ExtractionScope("all", None)
+    if mode not in (None, "list"):
+        raise ValueError("Modo de escopo de extração inválido")
+    try:
+        return ExtractionScope("list", json.loads(raw if raw is not None else ""))
+    except (ValueError, TypeError, RecursionError):
+        raise ValueError("Escopo de empresas para extração inválido") from None
+
+
+def extraction_companies_from_env():
+    """Retorna apenas escopo executável; o modo all continua bloqueado."""
+    return extraction_scope_from_env().require_executable_list()
+
+
+def executable_extraction_scope(companies):
+    """Revalida uma lista explícita contra o modo administrativo, se definido."""
+    configured = extraction_companies_from_env() if "IBD_EXTRACTION_SCOPE_MODE" in os.environ else None
+    scope = validate_extraction_companies(companies)
+    if configured is not None and set(configured) != set(scope):
+        raise ValueError("Escopo configurado diverge do escopo informado")
+    return scope
+
+
 _DATABASE_NAME = re.compile(r"[A-Za-z0-9_.-]+(?: [A-Za-z0-9_.-]+)*")
 _HOST_LABEL = r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
 _HOST_LAST_LABEL = r"[A-Za-z](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"

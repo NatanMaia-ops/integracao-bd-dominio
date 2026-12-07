@@ -25,6 +25,7 @@ def pdf_text(response):
 @pytest.fixture
 def client(monkeypatch):
     monkeypatch.setenv("IBD_WEB_USER", "test")
+    monkeypatch.setenv("IBD_WEB_COMPANY_AUTHORIZATION", '{"test":[1,2]}')
     monkeypatch.setenv("IBD_WEB_PASSWORD", "synthetic_secret")
     monkeypatch.setenv(
         "IBD_WEB_SESSION_SECRET", "synthetic_session_secret_longer_than_32"
@@ -65,13 +66,14 @@ def test_demo_vacations_pdf_matches_html_filter(client):
 
 def test_demo_aso_pdf_filters_and_excludes_departed_from_overdue(client):
     login(client)
-    text = pdf_text(client.get("/asos.pdf?status=vencido"))
+    text = pdf_text(client.get("/asos.pdf?company=1&status=vencido"))
     assert "Pessoa Fictícia A" in text
     assert "Pessoa Fictícia D" not in text
-    assert "Pessoa Fictícia D" not in client.get("/asos?status=vencido").text
+    assert "Pessoa Fictícia D" not in client.get("/asos?company=1&status=vencido").text
     missing = pdf_text(client.get("/asos.pdf?status=informa%C3%A7%C3%A3o%20ausente"))
-    assert "Pessoa Fictícia B" in missing
-    assert "Informação ausente" in missing
+    assert "Pessoa Fictícia B" not in missing
+    assert "Nenhum registro" in missing
+    assert "Classificação funcional pendente" in missing
     assert "Nenhum registro" in pdf_text(client.get("/asos.pdf?company=99"))
     assert "Pessoa Fictícia C" in pdf_text(
         client.get("/asos.pdf?company=1&type=Tipo%20fict%C3%ADcio%20Y")
@@ -150,14 +152,17 @@ def test_persistent_stale_pdf_and_original_status(tmp_path, monkeypatch, client)
     )
     login(persistent)
     vacations = pdf_text(persistent.get("/vacations.pdf"))
-    assert "Dados desatualizados" in vacations
+    assert "geração informada do snapshot está fora da janela" in vacations
+    assert "Importação local dentro da janela" in vacations
     assert "CODIGO_X" in vacations
     assert "Usufruto não classificado" in vacations
     assert "Parcialmente usufruídas" not in vacations
     assert re.search(r"/\s*5\s*/", vacations)
     assert "DEMONSTRAÇÃO" not in vacations
     asos = pdf_text(persistent.get("/asos.pdf"))
-    assert "desconhecida" in asos
+    assert "Classificação funcional pendente" in asos
+    assert "Pessoa Sintética" not in asos
+    assert "Nenhum registro" in asos
     filtered = pdf_text(persistent.get("/asos.pdf?status=vencido"))
     assert "Nenhum registro" in filtered
     assert "Pessoa Sintética" not in filtered

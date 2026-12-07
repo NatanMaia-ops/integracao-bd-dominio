@@ -9,12 +9,14 @@ from decimal import Decimal
 from pathlib import Path
 from uuid import uuid4
 
-from integracao_bd_dominio.aso import list_occupational_certificates
+from integracao_bd_dominio.aso import list_occupational_certificates, list_occupational_certificates_v3
+from integracao_bd_dominio.config import executable_extraction_scope, extraction_scope_from_env, validate_extraction_companies
+from integracao_bd_dominio.employee_status import snapshot_status
 from integracao_bd_dominio.employees import list_employees
 from integracao_bd_dominio.limits import data_limits
 from integracao_bd_dominio.queries import execute_query_as_dicts
 from integracao_bd_dominio.report_rules import FUNCTIONAL_STATUSES
-from integracao_bd_dominio.snapshots import VERSION, validate_snapshot
+from integracao_bd_dominio.snapshots import VERSION, ASO_SOURCES_V3, validate_snapshot
 from integracao_bd_dominio.vacations import list_vacation_periods
 
 
@@ -47,10 +49,12 @@ def _number(value):
     raise ValueError("Tipo numérico inválido")
 
 
-def _count(connection, table):
+def _count(connection, table, company):
+    if table not in {"geempre", "foempregados", "FOFERIAS_AQUISITIVOS", "FOEMPREGADOS_ATESTADOS_OCUPACIONAIS", "FOMONITORAMENTO_SAUDE_TRABALHADOR"}:
+        raise ValueError("Tabela de contagem inválida")
     cursor = connection.cursor()
     try:
-        cursor.execute(f"SELECT COUNT(*) FROM bethadba.{table}")
+        cursor.execute(f"SELECT COUNT(*) FROM bethadba.{table} WHERE codi_emp = ?", (company,))
         result = cursor.fetchone()
         if result is None or type(result[0]) is not int:
             raise ValueError("Contagem de origem inválida")
@@ -59,53 +63,161 @@ def _count(connection, table):
         cursor.close()
 
 
-def _employee_status(row, classify_employee):
+def _employee_status(row, classify_employee, version):
     if classify_employee is None:
         return "desconhecida"
     status = classify_employee(row)
-    if type(status) is not str or status not in FUNCTIONAL_STATUSES:
+    allowed = FUNCTIONAL_STATUSES | {"ferias"} if version == 2 else FUNCTIONAL_STATUSES
+    if type(status) is not str or status not in allowed:
         raise ValueError("Classificação funcional inválida")
     return status
 
 
-def list_companies(connection, *, max_rows=None):
-    """Consulta o cadastro completo de empresas, inclusive as sem empregados."""
+def list_companies(connection, *, codi_emp, max_rows=None):
+    """Consulta uma empresa explicitamente selecionada."""
+    validate_extraction_companies((codi_emp,))
     return execute_query_as_dicts(
         connection,
-        "SELECT codi_emp, nome_emp FROM bethadba.geempre",
+        "SELECT codi_emp, nome_emp FROM bethadba.geempre WHERE codi_emp = ?",
+        (codi_emp,),
         max_rows=max_rows,
     )
 
 
-def extract_snapshot(connection, *, classify_employee=None):
-    """Consulta as quatro entidades e rejeita resultados incompletos ou inválidos."""
+def _discover_companies(connection, *, batch_size=128):
+    """Lê catálogo completo na transação do chamador; não abre nem encerra conexão.
+
+    O chamador deve garantir uma visão transacional consistente para contagem
+    e leitura. Esta função não autoriza o modo all nem publica snapshots.
+    """
+    if type(batch_size) is not int or not 1 <= batch_size <= 1000:
+        raise ValueError("Tamanho do lote de empresas inválido")
     limits = data_limits()
-    company_rows = list_companies(connection, max_rows=limits.companies)
-    employee_rows = list_employees(connection, max_rows=limits.employees)
-    vacation_rows = list_vacation_periods(connection, max_rows=limits.vacations)
-    certificate_rows = list_occupational_certificates(
-        connection, max_rows=limits.certificates
+    cursor = connection.cursor()
+    try:
+        cursor.execute("SELECT COUNT(*) FROM bethadba.geempre")
+        count_row = cursor.fetchone()
+        if count_row is None or len(count_row) != 1 or type(count_row[0]) is not int or count_row[0] < 0:
+            raise ValueError("Contagem do catálogo de empresas inválida")
+        expected = count_row[0]
+        if expected == 0:
+            raise ValueError("Catálogo de empresas vazio")
+        if expected > limits.companies:
+            raise ValueError("Limite de empresas excedido")
+        cursor.execute("SELECT codi_emp, nome_emp FROM bethadba.geempre ORDER BY codi_emp")
+        if cursor.description is None or len(cursor.description) != 2 or [
+            str(column[0]).lower() for column in cursor.description
+        ] != ["codi_emp", "nome_emp"]:
+            raise ValueError("Metadados do catálogo de empresas inválidos")
+        result = []
+        last_id = None
+        while True:
+            size = min(batch_size, expected - len(result) + 1)
+            batch = cursor.fetchmany(size)
+            if batch is None or len(batch) > size:
+                raise ValueError("Leitura do catálogo de empresas inválida")
+            if not batch:
+                break
+            for row in batch:
+                if len(row) != 2:
+                    raise ValueError("Linha do catálogo de empresas inválida")
+                company_id, name = row
+                if (type(company_id) is not int or company_id < 0
+                        or type(name) is not str or len(name) > limits.text_chars):
+                    raise ValueError("Empresa do catálogo incompatível com o contrato")
+                if last_id is not None and company_id <= last_id:
+                    raise ValueError("Empresas duplicadas ou fora de ordem")
+                last_id = company_id
+                result.append({"codi_emp": company_id, "nome_emp": name})
+                if len(result) > expected:
+                    raise ValueError("Contagem divergente do catálogo de empresas")
+        if len(result) != expected:
+            raise ValueError("Catálogo de empresas incompleto")
+        return result
+    finally:
+        cursor.close()
+
+
+def extract_snapshot(
+    connection, *, classify_employee=None, after_companies=None, reference_date=None,
+    snapshot_version=None, approved_companies=None, fonte_aso=None,
+):
+    """Consulta as quatro entidades e rejeita resultados incompletos ou inválidos."""
+    scope = executable_extraction_scope(approved_companies)
+    return _extract_snapshot_for_scope(
+        connection, scope, classify_employee=classify_employee,
+        after_companies=after_companies, reference_date=reference_date,
+        snapshot_version=snapshot_version, fonte_aso=fonte_aso,
     )
-    sources = (
-        "geempre",
-        "foempregados",
-        "FOFERIAS_AQUISITIVOS",
-        "FOEMPREGADOS_ATESTADOS_OCUPACIONAIS",
-    )
+
+
+def _extract_snapshot_for_scope(
+    connection, scope, *, company_rows=None, classify_employee=None,
+    after_companies=None, reference_date=None, snapshot_version=None, fonte_aso=None,
+):
+    """Núcleo interno: o chamador deve fornecer escopo validado e visão consistente."""
+    version = VERSION if snapshot_version is None else snapshot_version
+    if type(version) is not int or version not in (1, 2, 3):
+        raise ValueError("Versão de snapshot incompatível")
+    if version == 3:
+        if type(fonte_aso) is not str or fonte_aso not in ASO_SOURCES_V3:
+            raise ValueError("Fonte de ASO inválida")
+        if type(reference_date) is not date:
+            raise ValueError("Data de referência inválida")
+    elif fonte_aso is not None and fonte_aso != "atestados_ocupacionais":
+        raise ValueError("Fonte de ASO incompatível")
+    limits = data_limits()
+    if reference_date is not None:
+        if type(reference_date) is not date or classify_employee is not None:
+            raise ValueError("Data ou classificador funcional conflitante")
+        classify_employee = lambda row: snapshot_status(row, version=1 if version == 3 else version)
+    if company_rows is None:
+        company_rows = []
+        for company in scope:
+            rows = list_companies(connection, codi_emp=company, max_rows=limits.companies)
+            if len(rows) != 1 or type(rows[0].get("codi_emp")) is not int or rows[0]["codi_emp"] != company:
+                raise ValueError("Empresa aprovada ausente ou divergente")
+            company_rows.extend(rows)
+    if after_companies is not None:
+        after_companies(company_rows)
+    employee_rows, vacation_rows, certificate_rows = [], [], []
+    for company in scope:
+        employee_options = {"max_rows": limits.employees, "codi_emp": company}
+        if reference_date is not None:
+            employee_options["reference_date"] = reference_date
+        group = (
+            list_employees(connection, **employee_options),
+            list_vacation_periods(connection, codi_emp=company, max_rows=limits.vacations),
+            (list_occupational_certificates_v3(connection, source=fonte_aso, codi_emp=company, max_rows=limits.certificates)
+             if version == 3 else list_occupational_certificates(connection, codi_emp=company, max_rows=limits.certificates)),
+        )
+        source_table = "FOMONITORAMENTO_SAUDE_TRABALHADOR" if version == 3 and fonte_aso == "monitoramento_saude" else "FOEMPREGADOS_ATESTADOS_OCUPACIONAIS"
+        for rows, table in zip(group, ("foempregados", "FOFERIAS_AQUISITIVOS", source_table), strict=True):
+            if any(type(row.get("codi_emp")) is not int or row["codi_emp"] != company for row in rows):
+                raise ValueError("Resultado fora do escopo de empresas")
+            if len(rows) != _count(connection, table, company):
+                raise ValueError("Consulta incompleta: contagem diferente da origem")
+        employee_rows.extend(group[0])
+        vacation_rows.extend(group[1])
+        certificate_rows.extend(group[2])
+        if (len(employee_rows) > limits.employees or len(vacation_rows) > limits.vacations
+                or len(certificate_rows) > limits.certificates):
+            raise ValueError("Limite de registros da extração excedido")
+        if _count(connection, "geempre", company) != 1:
+            raise ValueError("Contagem de empresa divergente")
     rows = (company_rows, employee_rows, vacation_rows, certificate_rows)
     for data, kind in zip(
         rows, ("companies", "employees", "vacations", "certificates"), strict=True
     ):
         if len(data) > getattr(limits, kind):
             raise ValueError(f"Limite de registros excedido: {kind}")
-    if any(
-        len(data) != _count(connection, table)
-        for data, table in zip(rows, sources, strict=True)
-    ):
-        raise ValueError("Consulta incompleta: contagem diferente da origem")
+        if any(type(row.get("codi_emp")) is not int or row["codi_emp"] not in scope for row in data):
+            raise ValueError("Resultado fora do escopo de empresas")
+    if len(company_rows) != len(scope) or {row["codi_emp"] for row in company_rows} != set(scope):
+        raise ValueError("Empresas divergentes do escopo aprovado")
     snapshot = {
         "snapshot_id": str(uuid4()),
-        "version": VERSION,
+        "version": version,
         "generated_at": datetime.now(UTC).isoformat(),
         "companies": [
             {"codi_emp": row["codi_emp"], "nome_emp": row["nome_emp"]}
@@ -117,7 +229,7 @@ def extract_snapshot(connection, *, classify_employee=None):
                 "i_empregados": row["i_empregados"],
                 "i_filiais": row["i_filiais"],
                 "nome": row["funcionario_nome"],
-                "situacao_funcional": _employee_status(row, classify_employee),
+                "situacao_funcional": _employee_status(row, classify_employee, version),
             }
             for row in employee_rows
         ],
@@ -140,7 +252,8 @@ def extract_snapshot(connection, *, classify_employee=None):
             {
                 "codi_emp": row["codi_emp"],
                 "i_empregados": row["i_empregados"],
-                "i_atestado_ocupacional": row["i_atestado_ocupacional"],
+                **({"fonte_aso": fonte_aso, "id_aso_origem": row["id_aso_origem"]} if version == 3
+                   else {"i_atestado_ocupacional": row["i_atestado_ocupacional"]}),
                 "data": _date(row["data"]),
                 "tipo": row["tipo"],
                 "data_vencimento": _date(row["data_vencimento"]),
@@ -148,12 +261,36 @@ def extract_snapshot(connection, *, classify_employee=None):
             for row in certificate_rows
         ],
     }
+    if version == 3:
+        snapshot["fonte_aso"] = fonte_aso
+        return validate_snapshot(snapshot, allow_v3=True)
     return validate_snapshot(snapshot)
 
 
-def write_snapshot(snapshot, output_directory):
+def _extract_all_consistently_for_lab(connection, *, reference_date=None, snapshot_version=None):
+    """Somente laboratório: não oferece prova persistida para envio ou reenvio."""
+    from integracao_bd_dominio.consistent import extract_consistently
+
+    if extraction_scope_from_env().mode != "all":
+        raise ValueError("Modo all explícito é obrigatório")
+
+    def collect(current):
+        companies = _discover_companies(current)
+        scope = tuple(row["codi_emp"] for row in companies)
+        snapshot = _extract_snapshot_for_scope(
+            current, scope, company_rows=companies, reference_date=reference_date,
+            snapshot_version=snapshot_version,
+        )
+        if snapshot["companies"] != companies or _discover_companies(current) != companies:
+            raise ValueError("Catálogo de empresas divergente durante extração")
+        return snapshot
+
+    return extract_consistently(connection, extract=collect)
+
+
+def write_snapshot(snapshot, output_directory, *, allow_v3=False):
     """Publica JSON validado por substituição atômica no diretório configurado."""
-    validate_snapshot(snapshot)
+    validate_snapshot(snapshot, allow_v3=allow_v3)
     directory = Path(output_directory).expanduser()
     project = Path(__file__).resolve().parents[2]
     if not directory.is_absolute():

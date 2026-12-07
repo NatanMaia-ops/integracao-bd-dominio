@@ -11,19 +11,20 @@
   <div class="section-heading"><h2 id="vacation-filters">{{ icon('filter') }} Filtros</h2><span>Refine os resultados</span></div>
   <form method="get" class="filter-grid filter-grid-vacations">
     <div><label class="form-label" for="company">Empresa</label><select class="form-select" id="company" name="company"><option value="">Todas as empresas</option>{% for item in companies %}<option value="{{ item.id }}" {% if company == item.id %}selected{% endif %}>{{ item.name }}</option>{% endfor %}</select></div>
+    <div><label class="form-label" for="branch">Filial</label><select class="form-select" id="branch" name="branch">{% if branch is not none and branch not in branches %}<option value="{{ branch }}" selected>Filial sem correspondência</option>{% endif %}<option value="">{% if company is none %}Selecione uma empresa primeiro{% else %}Todas, incluindo não identificadas{% endif %}</option>{% for item in branches %}<option value="{{ item }}" {% if branch == item %}selected{% endif %}>{{ item }}</option>{% endfor %}</select></div>
     <div><label class="form-label" for="status">Situação</label><select class="form-select" id="status" name="status"><option value="">Todas as situações</option>{% for item in ['próximas do prazo', 'prazo vencido', 'no prazo', 'informação ausente'] %}<option value="{{ item }}" {% if status == item %}selected{% endif %}>{{ item }}</option>{% endfor %}</select></div>
     <button class="btn btn-primary filter-submit" type="submit">{{ icon('filter') }} Aplicar filtros</button>
   </form>
 </section>
 <section class="surface report-surface" aria-labelledby="vacation-results">
   <div class="section-heading results-heading"><div><h2 id="vacation-results">Períodos aquisitivos</h2><span>{{ rows|length }} {{ 'registro' if rows|length == 1 else 'registros' }}</span></div><span class="hint">Alerta: 40 dias antes do prazo</span></div>
-  <div class="table-responsive"><table class="table report-table">
-    <thead><tr><th>Empresa</th><th>Funcionário</th><th>Período aquisitivo</th><th>Prazo concessivo</th><th>Programação</th><th>Grupo</th><th>Situação do prazo</th><th>Situação original</th><th>Dias de direito</th><th>Dias gozados</th><th>Dias de abono</th></tr></thead>
+  <div class="table-responsive" tabindex="0" role="region" aria-label="Tabela de férias, com rolagem horizontal"><table class="table report-table">
+    <thead><tr><th>Empresa</th><th>Funcionário</th><th>Período aquisitivo</th><th>Prazo concessivo</th><th>Programação</th><th>Grupo</th><th>Situação do prazo</th><th>Situação original</th><th>Dias de direito</th><th>Dias gozados</th><th>Dias de abono</th><th>Dias restantes</th></tr></thead>
     <tbody>{% for row in rows %}<tr>
       <td><span class="cell-strong">{{ row.company }}</span></td>
-      <td>{{ row.employee }}</td>
-      <td><span class="date-range">{{ row.period_start or 'Informação ausente' }}<span>a</span>{{ row.period_end or 'Informação ausente' }}</span></td>
-      <td>{{ row.deadline or 'Informação ausente' }}</td>
+      <td>{{ row.employee }}{% if row.functional_status == 'desconhecida' %}<br><small>Situação funcional não confirmada</small>{% endif %}</td>
+      <td><span class="date-range">{{ row.period_start.strftime('%d/%m/%Y') if row.period_start else 'Informação ausente' }}<span>a</span>{{ row.period_end.strftime('%d/%m/%Y') if row.period_end else 'Informação ausente' }}</span></td>
+      <td>{{ row.deadline.strftime('%d/%m/%Y') if row.deadline else 'Informação ausente' }}</td>
       <td>{{ row.programming or 'Não disponível' }}</td>
       <td>{{ badge(row.group) }}</td>
       <td>{{ badge(row.status) }}</td>
@@ -31,7 +32,8 @@
       <td>{{ row.get('days_entitled') if row.get('days_entitled') is not none else 'Informação ausente' }}</td>
       <td>{{ row.get('days_taken') if row.get('days_taken') is not none else 'Informação ausente' }}</td>
       <td>{{ row.get('days_bonus') if row.get('days_bonus') is not none else 'Informação ausente' }}</td>
-    </tr>{% else %}<tr><td colspan="11"><div class="empty-state">{{ icon('calendar') }}<strong>Nenhum período encontrado</strong><span>Ajuste os filtros ou aguarde a próxima importação.</span></div></td></tr>{% endfor %}</tbody>
+      <td>Não calculado</td>
+    </tr>{% else %}<tr><td colspan="12"><div class="empty-state">{{ icon('calendar') }}<strong>Nenhum período encontrado</strong><span>Ajuste os filtros ou aguarde a próxima importação.</span></div></td></tr>{% endfor %}</tbody>
   </table></div>
 </section>
 {% endblock %}

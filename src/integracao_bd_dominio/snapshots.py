@@ -3,6 +3,7 @@
 import argparse
 import json
 import os
+import re
 import sqlite3
 import stat
 from datetime import UTC, date, datetime, timedelta
@@ -13,6 +14,7 @@ from integracao_bd_dominio.limits import data_limits
 from integracao_bd_dominio.report_rules import FUNCTIONAL_STATUSES
 
 VERSION = 1
+ASO_SOURCES_V3 = frozenset({"atestados_ocupacionais", "monitoramento_saude"})
 TABLES = {
     "companies": (("codi_emp",), {"codi_emp": int, "nome_emp": str}),
     "employees": (
@@ -82,17 +84,25 @@ def timestamp_is_future(value):
     )
 
 
-def validate_snapshot(snapshot):
+def validate_snapshot(snapshot, *, allow_v3=False):
     limits = data_limits()
-    if type(snapshot) is not dict or set(snapshot) != {
+    if type(snapshot) is not dict:
+        raise ValueError("Estrutura do snapshot inválida")
+    version = snapshot.get("version")
+    if type(version) is not int or version not in ((1, 2, 3) if allow_v3 is True else (1, 2)):
+        raise ValueError("Versão do contrato incompatível")
+    fields = {
         "snapshot_id",
         "version",
         "generated_at",
         *TABLES,
-    }:
+    }
+    if version == 3:
+        fields.add("fonte_aso")
+    if set(snapshot) != fields:
         raise ValueError("Estrutura do snapshot inválida")
-    if type(snapshot["version"]) is not int or snapshot["version"] != VERSION:
-        raise ValueError("Versão do contrato incompatível")
+    if version == 3 and (type(snapshot["fonte_aso"]) is not str or snapshot["fonte_aso"] not in ASO_SOURCES_V3):
+        raise ValueError("Fonte de ASO inválida")
     if type(snapshot["snapshot_id"]) is not str or len(snapshot["snapshot_id"]) > 64:
         raise ValueError("Identificador do snapshot inválido")
     try:
@@ -105,6 +115,10 @@ def validate_snapshot(snapshot):
         raise ValueError("Horário futuro: verificar relógios da origem e do receptor")
     identities = {}
     for table, (key, required) in TABLES.items():
+        if version == 3 and table == "certificates":
+            key = ("codi_emp", "i_empregados", "fonte_aso", "id_aso_origem")
+            required = {"codi_emp": int, "i_empregados": int, "fonte_aso": str,
+                        "id_aso_origem": int, "data": str, "tipo": str, "data_vencimento": str}
         rows = snapshot[table]
         if type(rows) is not list:
             raise ValueError(f"Estrutura inválida: {table}")
@@ -134,6 +148,8 @@ def validate_snapshot(snapshot):
                     except ValueError as error:
                         raise ValueError(f"Data inválida: {table}.{field}") from error
             identity = tuple(row[field] for field in key)
+            if version == 3 and table == "certificates" and row["fonte_aso"] != snapshot["fonte_aso"]:
+                raise ValueError("Fonte de ASO divergente")
             for field, allowed_types in EXTRA_FIELDS.get(table, {}).items():
                 if (
                     field in row
@@ -152,7 +168,9 @@ def validate_snapshot(snapshot):
             raise ValueError("Funcionário sem empresa")
         if (
             row["situacao_funcional"] is not None
-            and row["situacao_funcional"] not in FUNCTIONAL_STATUSES
+            and row["situacao_funcional"] not in (
+                FUNCTIONAL_STATUSES | {"ferias"} if snapshot["version"] == 2 else FUNCTIONAL_STATUSES
+            )
         ):
             raise ValueError("Situação funcional ainda não validada")
     for table in ("vacations", "certificates"):
@@ -170,7 +188,7 @@ def validate_snapshot(snapshot):
     return snapshot
 
 
-def read_snapshot_file(path):
+def read_snapshot_file(path, *, allow_v3=False):
     """Lê no máximo o limite configurado, antes de interpretar o JSON."""
     limit = data_limits().snapshot_bytes
     with Path(path).open("rb") as stream:
@@ -179,7 +197,7 @@ def read_snapshot_file(path):
         content = stream.read(limit + 1)
     if len(content) > limit:
         raise ValueError("Tamanho do snapshot excedido")
-    return validate_snapshot(json.loads(content))
+    return validate_snapshot(json.loads(content), allow_v3=allow_v3)
 
 
 def database_path(value):
@@ -204,6 +222,25 @@ def _open_readonly(path):
     connection = sqlite3.connect(uri, uri=True)
     connection.row_factory = sqlite3.Row
     return connection
+
+
+def recorded_sha256(path, snapshot_id):
+    """Hash verificado registrado para o UUID, ou None; consulta somente leitura."""
+    db_path = database_path(path)
+    if not db_path.is_file():
+        return None
+    connection = _open_readonly(db_path)
+    try:
+        if connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'snapshot_integrity'"
+        ).fetchone() is None:
+            return None
+        row = connection.execute(
+            "SELECT sha256 FROM snapshot_integrity WHERE snapshot_id = ?", (snapshot_id,)
+        ).fetchone()
+        return row["sha256"] if row is not None else None
+    finally:
+        connection.close()
 
 
 _UNSET_GID = object()
@@ -252,8 +289,46 @@ def apply_sqlite_permissions(path, *, read_gid=_UNSET_GID):
     path.chmod(0o640)
 
 
-def import_snapshot(path, snapshot, *, allow_empty=False, authorization_reason=None):
-    validate_snapshot(snapshot)
+class SnapshotRejected(ValueError):
+    """Recusa atribuível ao conteúdo do snapshot, não ao ambiente do receptor."""
+
+    def __init__(self, message, reason):
+        super().__init__(message)
+        self.reason = reason
+
+
+def _stored_v3_source(connection):
+    if connection.execute("SELECT 1 FROM snapshot_rows WHERE kind NOT IN (?, ?, ?, ?, ?) LIMIT 1",
+                          ("companies", "employees", "vacations", "certificates", "__snapshot_envelope_v3__")).fetchone():
+        raise ValueError("Metadados v3 incompatíveis")
+    rows = connection.execute("SELECT key, payload FROM snapshot_rows WHERE kind = ?", ("__snapshot_envelope_v3__",)).fetchall()
+    if len(rows) != 1 or rows[0][0] != "fonte_aso":
+        raise ValueError("Proveniência v3 indisponível")
+    try:
+        envelope = json.loads(rows[0][1])
+        if type(envelope) is not dict or set(envelope) != {"fonte_aso"} or type(envelope["fonte_aso"]) is not str or envelope["fonte_aso"] not in ASO_SOURCES_V3:
+            raise ValueError
+        source = envelope["fonte_aso"]
+        for key, payload in connection.execute("SELECT key, payload FROM snapshot_rows WHERE kind = ?", ("certificates",)):
+            item = json.loads(payload)
+            if item["fonte_aso"] != source or key != json.dumps([item["codi_emp"], item["i_empregados"], source, item["id_aso_origem"]]):
+                raise ValueError
+    except (ValueError, TypeError, KeyError):
+        raise ValueError("Proveniência v3 inconsistente") from None
+    return source
+
+
+def import_snapshot(path, snapshot, *, allow_empty=False, authorization_reason=None,
+                    verified_sha256=None, allow_v3=False):
+    try:
+        validate_snapshot(snapshot, allow_v3=allow_v3)
+    except ValueError as error:
+        raise SnapshotRejected(str(error), "invalid_snapshot") from None
+    if verified_sha256 is not None and (
+        type(verified_sha256) is not str
+        or not re.fullmatch(r"[0-9a-f]{64}", verified_sha256)
+    ):
+        raise ValueError("Hash verificado inválido")
     db_path = database_path(path)
     read_gid = _sqlite_read_gid()
     if not db_path.parent.is_dir():
@@ -277,9 +352,38 @@ def import_snapshot(path, snapshot, *, allow_empty=False, authorization_reason=N
         connection.execute(
             "CREATE TABLE IF NOT EXISTS import_audit (snapshot_id TEXT NOT NULL, reason TEXT NOT NULL, authorized_at TEXT NOT NULL)"
         )
+        connection.execute("CREATE TABLE IF NOT EXISTS receiver_update_failure (id INTEGER PRIMARY KEY CHECK(id=1), failed_at TEXT NOT NULL)")
         prior = connection.execute(
-            "SELECT snapshot_id, generated_at, imported_at FROM snapshot_meta LIMIT 1"
+            "SELECT snapshot_id, version, generated_at, imported_at FROM snapshot_meta LIMIT 1"
         ).fetchone()
+        if prior is None and snapshot["version"] == 3 and connection.execute("SELECT 1 FROM snapshot_rows LIMIT 1").fetchone():
+            raise ValueError("Dados sem metadados de snapshot")
+        if verified_sha256 is not None:
+            connection.execute(
+                "CREATE TABLE IF NOT EXISTS snapshot_integrity "
+                "(snapshot_id TEXT PRIMARY KEY, sha256 TEXT NOT NULL)"
+            )
+            previous_hash = connection.execute(
+                "SELECT sha256 FROM snapshot_integrity WHERE snapshot_id = ?",
+                (snapshot["snapshot_id"],),
+            ).fetchone()
+            if previous_hash is not None and previous_hash["sha256"] != verified_sha256:
+                raise SnapshotRejected(
+                    "Identificador de snapshot reutilizado com bytes diferentes",
+                    "uuid_hash_conflict",
+                )
+            if previous_hash is None and prior is not None and prior["snapshot_id"] == snapshot["snapshot_id"]:
+                raise SnapshotRejected(
+                    "Hash do snapshot histórico não comprovado", "unproven_history_hash"
+                )
+            connection.execute(
+                "INSERT OR IGNORE INTO snapshot_integrity(snapshot_id, sha256) VALUES (?, ?)",
+                (snapshot["snapshot_id"], verified_sha256),
+            )
+        if prior is not None and prior["version"] != snapshot["version"]:
+            raise ValueError("Versão diferente exige SQLite separado; snapshot anterior preservado")
+        if prior is not None and prior["version"] == 3 and _stored_v3_source(connection) != snapshot["fonte_aso"]:
+            raise ValueError("Fonte diferente exige SQLite separado")
         if prior is not None and prior["snapshot_id"] == snapshot["snapshot_id"]:
             existing = {
                 table: [
@@ -298,8 +402,9 @@ def import_snapshot(path, snapshot, *, allow_empty=False, authorization_reason=N
                 )
                 for table in TABLES
             ):
-                raise ValueError(
-                    "Identificador de snapshot reutilizado com conteúdo diferente"
+                raise SnapshotRejected(
+                    "Identificador de snapshot reutilizado com conteúdo diferente",
+                    "uuid_content_conflict",
                 )
             connection.commit()
             return False
@@ -309,7 +414,9 @@ def import_snapshot(path, snapshot, *, allow_empty=False, authorization_reason=N
                     seconds=data_limits().future_seconds
                 )
                 if _timestamp(snapshot["generated_at"]) < recovery_floor:
-                    raise ValueError("Snapshot antigo para recuperação de relógio")
+                    raise SnapshotRejected(
+                        "Snapshot antigo para recuperação de relógio", "stale_snapshot"
+                    )
                 connection.execute(
                     "INSERT INTO import_audit VALUES (?, ?, ?)",
                     (
@@ -321,7 +428,9 @@ def import_snapshot(path, snapshot, *, allow_empty=False, authorization_reason=N
             elif _timestamp(snapshot["generated_at"]) <= _timestamp(
                 prior["generated_at"]
             ):
-                raise ValueError("Snapshot mais antigo que o último conjunto válido")
+                raise SnapshotRejected(
+                    "Snapshot mais antigo que o último conjunto válido", "stale_snapshot"
+                )
         was_nonempty = (
             prior is not None
             and connection.execute("SELECT 1 FROM snapshot_rows LIMIT 1").fetchone()
@@ -334,8 +443,9 @@ def import_snapshot(path, snapshot, *, allow_empty=False, authorization_reason=N
                 or not isinstance(authorization_reason, str)
                 or not authorization_reason.strip()
             ):
-                raise ValueError(
-                    "Substituição por snapshot vazio exige autorização auditável"
+                raise SnapshotRejected(
+                    "Substituição por snapshot vazio exige autorização auditável",
+                    "empty_replacement_unauthorized",
                 )
             connection.execute(
                 "INSERT INTO import_audit VALUES (?, ?, ?)",
@@ -348,6 +458,8 @@ def import_snapshot(path, snapshot, *, allow_empty=False, authorization_reason=N
         connection.execute("DELETE FROM snapshot_rows")
         connection.execute("DELETE FROM snapshot_meta")
         for table, (key_fields, _) in TABLES.items():
+            if snapshot["version"] == 3 and table == "certificates":
+                key_fields = ("codi_emp", "i_empregados", "fonte_aso", "id_aso_origem")
             connection.executemany(
                 "INSERT INTO snapshot_rows(kind, key, payload) VALUES (?, ?, ?)",
                 (
@@ -359,17 +471,21 @@ def import_snapshot(path, snapshot, *, allow_empty=False, authorization_reason=N
                     for row in snapshot[table]
                 ),
             )
+        if snapshot["version"] == 3:
+            connection.execute("INSERT INTO snapshot_rows(kind, key, payload) VALUES (?, ?, ?)",
+                               ("__snapshot_envelope_v3__", "fonte_aso", json.dumps({"fonte_aso": snapshot["fonte_aso"]})))
         connection.execute(
             "INSERT INTO snapshot_meta VALUES (?, ?, ?, ?)",
             (
                 snapshot["snapshot_id"],
-                VERSION,
+                snapshot["version"],
                 snapshot["generated_at"],
                 datetime.now(UTC).isoformat(),
             ),
         )
-        connection.commit()
+        connection.execute("DELETE FROM receiver_update_failure")
         apply_sqlite_permissions(db_path, read_gid=read_gid)
+        connection.commit()
         return True
     except Exception:
         connection.rollback()
@@ -378,19 +494,29 @@ def import_snapshot(path, snapshot, *, allow_empty=False, authorization_reason=N
         connection.close()
 
 
-def load_snapshot(path):
+def load_snapshot(path, *, allow_v3=False):
     db_path = database_path(path)
     if not db_path.is_file():
         return None
     connection = _open_readonly(db_path)
     try:
         connection.execute("BEGIN")
+        tables = {row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")}
+        if not tables:
+            return None
+        if "snapshot_meta" not in tables:
+            raise ValueError("Banco de snapshots inválido")
         meta = connection.execute(
             "SELECT snapshot_id, version, generated_at, imported_at FROM snapshot_meta LIMIT 1"
         ).fetchone()
         if meta is None:
             return None
+        if type(meta["version"]) is not int or meta["version"] not in ((1, 2, 3) if allow_v3 is True else (1, 2)):
+            raise ValueError("Versão de snapshot incompatível")
         result = dict(meta)
+        if connection.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='receiver_update_failure'").fetchone():
+            failure = connection.execute("SELECT failed_at FROM receiver_update_failure WHERE id=1").fetchone()
+            result["local_import_failure_at"] = failure[0] if failure else None
         for table in TABLES:
             result[table] = [
                 json.loads(row[0])
@@ -399,7 +525,29 @@ def load_snapshot(path):
                     (table,),
                 )
             ]
+        if meta["version"] == 3:
+            result["fonte_aso"] = _stored_v3_source(connection)
+            validate_snapshot({key: value for key, value in result.items() if key not in ("imported_at", "local_import_failure_at")}, allow_v3=True)
         return result
+    finally:
+        connection.close()
+
+
+def record_import_failure(path):
+    """Registra falha local somente quando já existe snapshot ativo."""
+    db_path = database_path(path)
+    if not db_path.is_file():
+        return False
+    connection = _open(db_path)
+    try:
+        connection.execute("BEGIN IMMEDIATE")
+        if not connection.execute("SELECT 1 FROM snapshot_meta LIMIT 1").fetchone():
+            connection.rollback()
+            return False
+        connection.execute("CREATE TABLE IF NOT EXISTS receiver_update_failure (id INTEGER PRIMARY KEY CHECK(id=1), failed_at TEXT NOT NULL)")
+        connection.execute("INSERT OR REPLACE INTO receiver_update_failure VALUES (1, ?)", (datetime.now(UTC).isoformat(),))
+        connection.commit()
+        return True
     finally:
         connection.close()
 
@@ -414,12 +562,15 @@ def main():
     parser.add_argument("--reason")
     args = parser.parse_args()
     try:
-        data = read_snapshot_file(args.snapshot)
+        from integracao_bd_dominio.config import snapshot_v3_enabled
+        allow_v3 = snapshot_v3_enabled()
+        data = read_snapshot_file(args.snapshot, allow_v3=allow_v3)
         changed = import_snapshot(
             args.database,
             data,
             allow_empty=args.allow_empty,
             authorization_reason=args.reason,
+            allow_v3=allow_v3,
         )
     except (ValueError, OSError, sqlite3.Error, RecursionError):
         parser.exit(1, "Importação rejeitada; dados anteriores preservados.\n")

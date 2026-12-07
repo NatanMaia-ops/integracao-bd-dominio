@@ -12,10 +12,17 @@ from uuid import uuid4
 import pytest
 
 from integracao_bd_dominio import sync
-from integracao_bd_dominio.extractor import write_snapshot
+from integracao_bd_dominio.extractor import write_snapshot as _write_snapshot
 from integracao_bd_dominio.incidents import initialize_history
 from integracao_bd_dominio.snapshots import load_snapshot
 from integracao_bd_dominio.stored_data import StoredSource
+
+# Em POSIX, a custódia exige identidade SFTP separada (modo compartilhado, que depende
+# de chown/root); sem ela o receptor recusa a importação por desenho.
+custody_platform = pytest.mark.skipif(
+    os.name != "nt",
+    reason="Custódia POSIX exige modo compartilhado com identidade SFTP separada (root/Docker)",
+)
 
 
 def sample(**changes):
@@ -40,7 +47,38 @@ def sample(**changes):
     return data
 
 
+def write_snapshot(data, directory):
+    path = _write_snapshot(data, directory)
+    sync._local_pair(path, data["snapshot_id"], create=True)
+    return path
+
+
+def publish_attempt(inbox, local_file, *, ready=True):
+    """Publica o par como o sender: diretório de tentativa próprio e marcador por último."""
+    folder = inbox / ("attempt-" + uuid4().hex)
+    folder.mkdir(mode=0o700)
+    target = folder / local_file.name
+    target.write_bytes(local_file.read_bytes())
+    sync._manifest_path(target).write_bytes(sync._manifest_path(local_file).read_bytes())
+    if ready:
+        (folder / "ready").write_bytes(sync._manifest_path(local_file).read_bytes())
+    for entry in folder.iterdir():
+        entry.chmod(0o600)
+    return target
+
+
+def receiver_with_state(tmp_path, monkeypatch):
+    inbox, control = tmp_path / "inbox", tmp_path / "control"
+    inbox.mkdir(mode=0o700)
+    control.mkdir(mode=0o700)
+    monkeypatch.setenv("IBD_RECEIVER_STATE_DIR", str(control))
+    initialize_history(control)
+    return inbox, control
+
+
 def test_sftp_requires_host_key_key_and_atomic_rename(tmp_path, monkeypatch):
+    # Testa apenas a montagem do protocolo com subprocesso simulado.
+    monkeypatch.setattr(sync, "_require_sftp_custody", lambda: None)
     key = tmp_path / "id_ed25519"
     known = tmp_path / "known_hosts"
     key.write_text("synthetic")
@@ -67,14 +105,23 @@ def test_sftp_requires_host_key_key_and_atomic_rename(tmp_path, monkeypatch):
     assert f"UserKnownHostsFile={known}" in args
     assert "BatchMode=yes" in args
     assert "-i" in args and str(key) in args
-    assert kwargs["input"].splitlines()[0].startswith("put ")
-    assert kwargs["input"].splitlines()[1].startswith("rename ")
-    assert ".part" in kwargs["input"]
+    lines = kwargs["input"].splitlines()
+    assert len(lines) == 8
+    attempt = lines[0][len('mkdir "'):-1]
+    assert lines[0].startswith('mkdir "/srv/ibd/inbox/attempt-') and len(attempt.rsplit("/", 1)[1]) == 40
+    assert lines[1] == f'put "{local}" "{attempt}/{local.name}"'
+    assert lines[3].startswith("put ") and lines[3].endswith(f'"{attempt}/{local.name}.manifest.json"')
+    assert lines[5].endswith(f'"{attempt}/ready.part"')
+    # O marcador é publicado por último, por rename; nenhum nome final fora da tentativa.
+    assert lines[7] == f'rename "{attempt}/ready.part" "{attempt}/ready"'
+    assert all(attempt in line for line in lines)
+    assert not any(line.split()[0] in {"ln", "rm", "rmdir"} for line in lines)
     assert kwargs["capture_output"] is True
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Ambiente nativo do Windows")
 def test_isolated_sftp_uses_only_approved_windows_environment(tmp_path, monkeypatch):
+    monkeypatch.setattr(sync, "_require_sftp_custody", lambda: None)
     key, known = tmp_path / "id_ed25519", tmp_path / "known_hosts"
     key.touch()
     known.touch()
@@ -173,8 +220,7 @@ def test_native_program_data_failure_stops_before_subprocess(
     key.touch()
     known_hosts.touch()
     snapshot_id = str(uuid4())
-    local = tmp_path / f"{snapshot_id}.snapshot.json"
-    local.write_text("fixture-record", encoding="utf-8")
+    local = write_snapshot(sample(snapshot_id=snapshot_id), tmp_path)
     transport = sync.SFTPTransport(
         host="lab.example",
         user="ibd",
@@ -244,6 +290,7 @@ def test_native_program_data_failure_stops_before_subprocess(
 def test_sftp_failure_does_not_publish_success(
     tmp_path, monkeypatch, error, stage, code
 ):
+    monkeypatch.setattr(sync, "_require_sftp_custody", lambda: None)
     key = tmp_path / "id_ed25519"
     known = tmp_path / "known_hosts"
     key.touch()
@@ -270,6 +317,7 @@ def test_sftp_failure_does_not_publish_success(
 def test_sftp_rejects_host_key_or_authentication_failure(
     tmp_path, monkeypatch, message
 ):
+    monkeypatch.setattr(sync, "_require_sftp_custody", lambda: None)
     key = tmp_path / "id_ed25519"
     known = tmp_path / "known_hosts"
     key.touch()
@@ -322,74 +370,75 @@ def test_invalid_host_or_remote_path_is_rejected(tmp_path):
 
 def test_sender_lock_failure_status_and_no_personal_log(tmp_path, monkeypatch):
     data = sample()
-    monkeypatch.setattr(sync, "extract_snapshot", lambda _: data)
+    monkeypatch.setattr(sync, "extract_snapshot", lambda _, **kwargs: data)
     transport = MagicMock()
     with (
         sync.exclusive_run(tmp_path, "sender"),
         pytest.raises(RuntimeError, match="simultânea"),
     ):
-        sync.send_snapshot(object(), transport, tmp_path)
+        sync.send_snapshot(object(), transport, tmp_path, approved_companies=(1,))
     transport.send.side_effect = RuntimeError("falha sintética")
     with pytest.raises(RuntimeError):
-        sync.send_snapshot(object(), transport, tmp_path)
+        sync.send_snapshot(object(), transport, tmp_path, approved_companies=(1,))
     status = json.loads((tmp_path / "sender.status.json").read_text())
-    assert status["status"] == "failed"
+    assert status["status"] == "reconciliation_required"
     assert "Pessoa Fictícia" not in json.dumps(status)
     assert not (tmp_path / ".sender.lock").exists()
 
 
-def test_receiver_valid_duplicate_partial_old_and_failure(tmp_path):
-    inbox = tmp_path / "inbox"
-    inbox.mkdir(mode=0o700)
-    initialize_history(inbox)
+@custody_platform
+def test_receiver_valid_duplicate_partial_old_and_failure(tmp_path, monkeypatch):
+    inbox, control = receiver_with_state(tmp_path, monkeypatch)
+    out = tmp_path / "out"
+    out.mkdir()
     db = tmp_path / "panel.sqlite3"
     first = sample(generated_at=(datetime.now(UTC) - timedelta(days=1)).isoformat())
-    write_snapshot(first, inbox)
-    (inbox / "incomplete.part").write_text("partial")
+    publish_attempt(inbox, write_snapshot(first, out))
+    (inbox / "incomplete.part").write_text("partial")  # Fora do protocolo: ignorado.
+    pending = publish_attempt(inbox, write_snapshot(sample(), out), ready=False)
     assert sync.import_inbox(inbox, db) == 1
     assert sync.import_inbox(inbox, db) == 0
     assert StoredSource(db).companies()[0]["name"] == "Empresa Fictícia"
     second = sample(companies=[{"codi_emp": 1, "nome_emp": "Outra Empresa Fictícia"}])
-    write_snapshot(second, inbox)
+    publish_attempt(inbox, write_snapshot(second, out))
     assert sync.import_inbox(inbox, db) == 1
     assert load_snapshot(db)["snapshot_id"] == second["snapshot_id"]
     with (
-        sync.exclusive_run(inbox, "receiver"),
+        sync.exclusive_run(control, "receiver"),
         pytest.raises(RuntimeError, match="simultânea"),
     ):
         sync.import_inbox(inbox, db)
-    broken = inbox / f"{uuid4()}.snapshot.json"
-    broken.write_text("not json")
-    broken.chmod(0o600)
+    broken = inbox / ("attempt-" + uuid4().hex)
+    broken.mkdir(mode=0o700)
+    name = f"{uuid4()}.snapshot.json"
+    (broken / name).write_text("not json")
+    (broken / (name + ".manifest.json")).write_text("{}")
+    (broken / "ready").write_text("{}")
+    for entry in broken.iterdir():
+        entry.chmod(0o600)
     assert sync.import_inbox(inbox, db) == 0
     assert load_snapshot(db)["snapshot_id"] == second["snapshot_id"]
-    assert not broken.exists()
-    assert len(list((inbox / ".quarantine").glob("*.invalid"))) == 1
+    assert sorted(entry.name for entry in broken.iterdir()) == sorted([name, name + ".manifest.json", "ready"])
+    assert (control / "custody" / broken.name / "rejected.json").exists()
+    assert pending.exists() and not (control / "custody" / pending.parent.name).exists()
     assert (
-        json.loads((inbox / "receiver.status.json").read_text())["status"] == "rejected"
+        json.loads((control / "receiver.status.json").read_text())["status"] == "rejected"
     )
 
 
+@custody_platform
 def test_sender_to_receiver_fictional_flow(tmp_path, monkeypatch):
     out = tmp_path / "out"
-    inbox = tmp_path / "inbox"
     out.mkdir()
-    inbox.mkdir(mode=0o700)
-    initialize_history(inbox)
+    inbox, _ = receiver_with_state(tmp_path, monkeypatch)
     data = sample()
-    monkeypatch.setattr(sync, "extract_snapshot", lambda _: data)
+    monkeypatch.setattr(sync, "extract_snapshot", lambda _, **kwargs: data)
 
     class FakeTransport:
         def send(self, local_file: Path, snapshot_id: str):
-            (inbox / f"{snapshot_id}.snapshot.json.part").write_bytes(
-                local_file.read_bytes()
-            )
-            (inbox / f"{snapshot_id}.snapshot.json.part").chmod(0o600)
-            (inbox / f"{snapshot_id}.snapshot.json.part").replace(
-                inbox / f"{snapshot_id}.snapshot.json"
-            )
+            publish_attempt(inbox, local_file)
 
-    sync.send_snapshot(object(), FakeTransport(), out)
+    sync.send_snapshot(object(), FakeTransport(), out, approved_companies=(1,))
     assert sync.import_inbox(inbox, tmp_path / "panel.sqlite3") == 1
     assert (
         StoredSource(tmp_path / "panel.sqlite3").companies()[0]["name"]

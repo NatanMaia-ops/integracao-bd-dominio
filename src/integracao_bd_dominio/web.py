@@ -3,29 +3,57 @@
 import logging
 import os
 import secrets
+import sqlite3
+import stat
 import time
 from collections import deque
-from datetime import date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
+from datetime import date as DateValue
 from ipaddress import ip_address
 from pathlib import Path
 from threading import Lock
 from typing import Annotated
-from urllib.parse import urlsplit
+from urllib.parse import urlencode, urlsplit
 
-from fastapi import FastAPI, Form, Request
+from fastapi import FastAPI, Form, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from pydantic import BeforeValidator
 from starlette.middleware.sessions import SessionMiddleware
+from starlette.concurrency import run_in_threadpool
 
+from integracao_bd_dominio.aso_types import (
+    ASOTypeFilterError,
+    resolve_type_filter,
+    type_identity,
+    type_label,
+    type_options,
+)
+from integracao_bd_dominio.aso_types import (
+    type_key as encode_type_key,
+)
 from integracao_bd_dominio.demo_data import DemoSource, ReportSource
-from integracao_bd_dominio.limits import ReportLimitError
+from integracao_bd_dominio.company_access import AuthorizedSource, parse_company_access
+from integracao_bd_dominio.identity_store import IdentityStore
+from integracao_bd_dominio.limits import ReportLimitError, data_limits
 from integracao_bd_dominio.pdf_reports import render_report
+from integracao_bd_dominio.provenance import (
+    aso_readiness_text,
+    SourceKind,
+    freshness_text,
+    parse_declaration,
+    provenance_text,
+    resolve_metadata,
+    source_text,
+    timestamp_text,
+)
 from integracao_bd_dominio.report_rules import (
-    UNKNOWN_EXPIRED_STATUS,
     aso_status,
+    eligible_for_operational_aso,
+    functional_status,
     vacation_group,
+    validate_full_aso_mode,
 )
 from integracao_bd_dominio.snapshots import database_path
 from integracao_bd_dominio.stored_data import StoredSource
@@ -164,7 +192,7 @@ def _web_settings():
 
 def vacation_status(row, today):
     deadline = row.get("deadline")
-    if deadline is None:
+    if not isinstance(deadline, DateValue) or isinstance(deadline, datetime):
         return "informação ausente"
     if deadline < today:
         return "prazo vencido"
@@ -173,55 +201,191 @@ def vacation_status(row, today):
     return "no prazo"
 
 
-def select_vacations(source, *, company=None, status=None, today=None):
+def _branch_ids(source, company):
+    if type(company) is not int or company not in {item["id"] for item in source.companies()}:
+        return set()
+    if hasattr(source, "branch_ids"):
+        return source.branch_ids(company)
+    return {row["branch_id"] for row in source.vacations() + source.certificates()
+            if row["company_id"] == company and type(row.get("branch_id")) is int}
+
+
+def select_vacations(source, *, company=None, branch=None, status=None, today=None):
     today = today or date.today()
+    if branch is not None and (type(branch) is not int or branch not in _branch_ids(source, company)):
+        return []
     rows = [
-        {**row, "status": vacation_status(row, today), "group": vacation_group(row)}
+        {**row, "functional_status": functional_status(row.get("functional_status")),
+         "status": vacation_status(row, today), "group": vacation_group(row)}
         for row in source.vacations()
+        if functional_status(row.get("functional_status")) != "desligado"
     ]
     return [
         row
         for row in rows
         if (company is None or row["company_id"] == company)
+        and (branch is None or row.get("branch_id") == branch)
         and (status is None or row["status"] == status)
     ]
 
 
-def select_asos(
+def _aso_selection(
     source,
     *,
     company=None,
+    branch=None,
     type=None,
+    type_key=None,
     status=None,
     expiration_from=None,
     expiration_to=None,
     today=None,
 ):
     today = today or date.today()
-    rows = [{**row, "status": aso_status(row, today)} for row in source.certificates()]
+    if company is None or company not in {item["id"] for item in source.companies()}:
+        return [], resolve_type_filter([], key=type_key, legacy=type)
+    if branch is not None and (branch.__class__ is not int or branch not in _branch_ids(source, company)):
+        return [], resolve_type_filter([], key=type_key, legacy=type)
+    rows = [
+        {**row, "status": aso_status(row, today)}
+        for row in source.certificates()
+        if row["company_id"] == company
+        and (branch is None or row.get("branch_id") == branch)
+        and eligible_for_operational_aso(row.get("functional_status"))
+    ]
+    selected_type = resolve_type_filter(rows, key=type_key, legacy=type)
     return [
         row
         for row in rows
         if (company is None or row["company_id"] == company)
-        and (type is None or row["type"] == type)
+        and (selected_type is None or type_identity(row["type"]) == selected_type)
         and (status is None or row["status"] == status)
         and (
             expiration_from is None
-            or (row["expiration"] is not None and row["expiration"] >= expiration_from)
+            or (isinstance(row["expiration"], DateValue) and not isinstance(row["expiration"], datetime) and row["expiration"] >= expiration_from)
         )
         and (
             expiration_to is None
-            or (row["expiration"] is not None and row["expiration"] <= expiration_to)
+            or (isinstance(row["expiration"], DateValue) and not isinstance(row["expiration"], datetime) and row["expiration"] <= expiration_to)
         )
-    ]
+    ], selected_type
+
+
+def select_asos(
+    source,
+    *,
+    company=None,
+    branch=None,
+    type=None,
+    type_key=None,
+    status=None,
+    expiration_from=None,
+    expiration_to=None,
+    today=None,
+):
+    return _aso_selection(
+        source,
+        company=company,
+        branch=branch,
+        type=type,
+        type_key=type_key,
+        status=status,
+        expiration_from=expiration_from,
+        expiration_to=expiration_to,
+        today=today,
+    )[0]
+
+
+def _request_asos(request, source, **filters):
+    query = request.query_params
+    if any(len(query.getlist(name)) != 1 for name in query) or (
+        "type" in query and "type_key" in query
+    ):
+        raise HTTPException(422, "Parâmetros de filtro de ASO conflitantes")
+    try:
+        rows, identity = _aso_selection(source, **filters)
+    except ASOTypeFilterError:
+        raise HTTPException(
+            422, "Filtro de tipo inválido ou ambíguo; selecione pelo painel"
+        ) from None
+    canonical_key = encode_type_key(identity[1]) if identity is not None else ""
+    selected_type_label = type_label(identity[1]) if identity is not None else None
+    return rows, canonical_key, selected_type_label
+
+
+def _unknown_employee_count(source, *, company=None):
+    if isinstance(source, AuthorizedSource):
+        return source.unknown_employee_count(company=company)
+    if isinstance(source, StoredSource):
+        return source.unknown_employee_count(company=company)
+    # As identidades compostas evitam contar vários ASOs do mesmo vínculo.
+    return len(
+        {
+            row["id"][:2]
+            for row in source.certificates()
+            if (company is None or row["company_id"] == company)
+            and functional_status(row.get("functional_status")) == "desconhecida"
+        }
+    )
+
+
+def authenticated_actor_id(request: Request) -> str:
+    """Identidade individual revalidada pelo middleware, nunca por parâmetros."""
+    actor = getattr(request.state, "authenticated_actor_id", None)
+    if not isinstance(actor, str) or not actor:
+        raise HTTPException(401, "Autenticação individual necessária")
+    return actor
+
+
+def _session_secret() -> str:
+    """Resolve one configured source once; never expose the file or its contents."""
+    value_set = "IBD_WEB_SESSION_SECRET" in os.environ
+    file_set = "IBD_WEB_SESSION_SECRET_FILE" in os.environ
+    if value_set and file_set:
+        raise RuntimeError("Configure apenas uma fonte de segredo de sessão")
+    if not file_set:
+        return os.environ.get("IBD_WEB_SESSION_SECRET", "")
+    try:
+        path = os.environ["IBD_WEB_SESSION_SECRET_FILE"]
+        if not path:
+            raise ValueError("caminho vazio")
+        flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NONBLOCK", 0)
+        fd = os.open(path, flags)
+        with os.fdopen(fd, "rb") as stream:
+            if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+                raise ValueError("arquivo inválido")
+            raw = stream.read(4097)
+        if len(raw) > 4096:
+            raise ValueError("arquivo excessivo")
+        secret = raw.decode("utf-8")
+        if secret.endswith("\r\n"):
+            secret = secret[:-2]
+        elif secret.endswith("\n"):
+            secret = secret[:-1]
+        if not secret.strip() or not secret.isprintable():
+            raise ValueError("conteúdo inválido")
+        return secret
+    except (OSError, ValueError, UnicodeError):
+        raise RuntimeError("Não foi possível carregar o segredo de sessão por arquivo") from None
 
 
 def create_app(source: ReportSource | None = None) -> FastAPI:
+    validate_full_aso_mode(os.environ.get("IBD_ASO_FULL_OPERATIONAL"))
     environment, max_age = _web_settings()
+    company_policy = parse_company_access(os.environ.get("IBD_WEB_COMPANY_AUTHORIZATION"))
     username = os.environ.get("IBD_WEB_USER", "")
     password = os.environ.get("IBD_WEB_PASSWORD", "")
-    secret = os.environ.get("IBD_WEB_SESSION_SECRET", "")
-    if not username or not password or len(secret) < 32:
+    secret = _session_secret()
+    auth_mode = os.environ.get("IBD_WEB_AUTH_MODE", "legacy")
+    if auth_mode not in {"legacy", "individual"}:
+        raise RuntimeError("IBD_WEB_AUTH_MODE inválido")
+    identity_store = None
+    if auth_mode == "individual":
+        identity_path = os.environ.get("IBD_IDENTITY_SQLITE_PATH", "")
+        if not identity_path or not Path(identity_path).is_absolute():
+            raise RuntimeError("Configure IBD_IDENTITY_SQLITE_PATH absoluto")
+        identity_store = IdentityStore(identity_path)
+    if (auth_mode == "legacy" and (not username or not password)) or len(secret) < 32:
         raise RuntimeError(
             "Configure IBD_WEB_USER, IBD_WEB_PASSWORD e IBD_WEB_SESSION_SECRET (mínimo 32 caracteres)."
         )
@@ -231,17 +395,37 @@ def create_app(source: ReportSource | None = None) -> FastAPI:
         raise RuntimeError(
             "IBD_WEB_SESSION_SECRET de produção deve ser aleatório e forte"
         )
+    builtin_demo = False
     if source is None:
         mode = os.environ.get("IBD_WEB_DATA_MODE", "demo")
         if mode == "demo":
             source = DemoSource()
+            builtin_demo = True
         elif mode == "persistent":
             path = os.environ.get("IBD_SQLITE_PATH")
             if not path:
                 raise RuntimeError("Configure IBD_SQLITE_PATH para o modo persistente.")
-            source = StoredSource(database_path(path))
+            from integracao_bd_dominio.config import snapshot_v3_enabled
+            source = StoredSource(database_path(path), allow_v3=snapshot_v3_enabled())
         else:
             raise RuntimeError("IBD_WEB_DATA_MODE inválido")
+    source_kind = (
+        SourceKind.BUILTIN_DEMO if builtin_demo else
+        SourceKind.SQLITE if isinstance(source, StoredSource) else SourceKind.CUSTOM
+    )
+    declaration = parse_declaration(
+        os.environ.get("IBD_WEB_PROVENANCE"),
+        os.environ.get("IBD_WEB_PROVENANCE_SNAPSHOT_ID"),
+        os.environ.get("IBD_WEB_PROVENANCE_VERSION"),
+        os.environ.get("IBD_WEB_PROVENANCE_GENERATED_AT"),
+    )
+    if source_kind is SourceKind.BUILTIN_DEMO and declaration is not None:
+        raise ValueError("Declaração incompatível com demonstração incorporada")
+    future_seconds = data_limits().future_seconds
+    raw_age = os.environ.get("IBD_UPDATE_MAX_AGE_HOURS", "48")
+    if not raw_age.isascii() or not raw_age.isdecimal() or not 1 <= int(raw_age) <= 720:
+        raise ValueError("IBD_UPDATE_MAX_AGE_HOURS inválido")
+    update_age = int(raw_age)
     app = FastAPI(title="IBD-5 Demonstração")
     app.state.data_mode = "persistent" if isinstance(source, StoredSource) else "demo"
     login_limiter = LoginLimiter()
@@ -256,19 +440,60 @@ def create_app(source: ReportSource | None = None) -> FastAPI:
 
     def page_meta(request):
         current = report_source(request)
+        metadata = request.state.report_metadata
+        snapshot = metadata.snapshot
+        def display_timestamp(value):
+            return value.strftime('%d/%m/%Y %H:%M:%S UTC%z') if value is not None else timestamp_text(None)
         return {
             "mode": app.state.data_mode,
-            "last_sync": current.last_sync() or "Nunca",
-            "update_state": current.update_state()
-            if isinstance(current, StoredSource)
-            else "Demonstração",
-            "unknown_employees": current.unknown_employee_count()
-            if isinstance(current, StoredSource)
-            else 0,
+            "source_label": source_text(metadata.source),
+            "provenance_notice": provenance_text(metadata),
+            "last_import": display_timestamp(snapshot.imported_at if snapshot else None),
+            "last_import_iso": snapshot.imported_at.isoformat() if snapshot and snapshot.imported_at else "",
+            "snapshot_generated": display_timestamp(snapshot.generated_at if snapshot else None),
+            "generation_stale": metadata.generation_stale,
+            "generation_notice": "Geração informada do snapshot está fora da janela de recência."
+            if metadata.generation_stale else "",
+            "update_state": freshness_text(metadata.freshness),
+            "no_data": metadata.freshness.value == "no_data",
+            "sync_notice": "Sincronização com o Domínio não homologada para este conjunto."
+            if metadata.source is not SourceKind.BUILTIN_DEMO
+            else "Nenhuma consulta ao Domínio nesta fonte.",
+            "unknown_employees": _unknown_employee_count(current) if "asos" in request.state.allowed_modules else 0,
         }
 
     @app.middleware("http")
     async def protect(request: Request, call_next):
+        principal = None
+        actor_id = None
+        is_admin = False
+        allowed_modules = frozenset()
+        allowed_companies = frozenset()
+        if request.session.get("authenticated"):
+            if auth_mode == "individual" and request.session.get("auth_mode") == "individual":
+                user_id = request.session.get("user_id")
+                version = request.session.get("session_version")
+                if isinstance(user_id, str) and type(version) is int:
+                    try:
+                        authorization = await run_in_threadpool(identity_store.session_authorization, user_id, version)
+                    except (sqlite3.Error, OSError, ValueError, TypeError):
+                        authorization = None
+                    if authorization is not None:
+                        current_user, allowed_modules, allowed_companies = authorization
+                        principal, actor_id = current_user.login, current_user.id
+                        is_admin = current_user.administrator
+            elif auth_mode == "legacy" and request.session.get("auth_mode") in (None, "legacy"):
+                principal = request.session.get("principal")
+                if not isinstance(principal, str) or principal != username:
+                    principal = None
+                else:
+                    allowed_modules = frozenset({"vacations", "asos"})
+                    allowed_companies = company_policy.get(principal, frozenset())
+            if principal is None:
+                request.session.clear()
+        request.state.authenticated_actor_id = actor_id
+        request.state.is_admin = is_admin
+        request.state.allowed_modules = allowed_modules
         if environment == "development" and (
             not _loopback(request.url.hostname)
             or request.client is None
@@ -284,12 +509,25 @@ def create_app(source: ReportSource | None = None) -> FastAPI:
         elif (
             request.url.path not in {"/login", "/health"}
             and not request.url.path.startswith("/static/")
-            and not request.session.get("authenticated")
+            and principal is None
         ):
             response = RedirectResponse("/login", status_code=303)
+        elif principal is not None and (
+            (request.url.path in {"/vacations", "/vacations.pdf"} and "vacations" not in allowed_modules)
+            or (request.url.path in {"/asos", "/asos.pdf"} and "asos" not in allowed_modules)
+        ):
+            response = HTMLResponse("Acesso não autorizado", status_code=403)
         else:
-            request.state.report_source = (
-                source.for_request() if isinstance(source, StoredSource) else source
+            pinned = source.for_request() if isinstance(source, StoredSource) else source
+            request.state.admin_company_source = pinned
+            request.state.report_source = AuthorizedSource(
+                pinned, allowed_companies
+            )
+            snapshot = pinned.snapshot_metadata() if isinstance(pinned, StoredSource) else None
+            request.state.report_metadata = resolve_metadata(
+                source_kind, snapshot, declaration, now=datetime.now(UTC),
+                future_seconds=future_seconds,
+                max_age_hours=update_age,
             )
             response = await call_next(request)
         response.headers["X-Content-Type-Options"] = "nosniff"
@@ -340,10 +578,11 @@ def create_app(source: ReportSource | None = None) -> FastAPI:
         if not _consume_login_csrf(request, csrf):
             logger.info("login_rejected reason=csrf_token_mismatch")
             return HTMLResponse("Requisição inválida", status_code=403)
-        if not (
-            secrets.compare_digest(user, username)
-            and secrets.compare_digest(password_input, password)
-        ):
+        individual_user = identity_store.authenticate(user, password_input) if identity_store is not None else None
+        valid = individual_user is not None if auth_mode == "individual" else (
+            secrets.compare_digest(user, username) and secrets.compare_digest(password_input, password)
+        )
+        if not valid:
             login_limiter.failed(origin)
             token = _issue_login_csrf(request)
             return templates.TemplateResponse(
@@ -359,6 +598,12 @@ def create_app(source: ReportSource | None = None) -> FastAPI:
         login_limiter.succeeded(origin)
         request.session.clear()
         request.session["authenticated"] = True
+        request.session["auth_mode"] = auth_mode
+        if auth_mode == "individual":
+            request.session["user_id"] = individual_user.id
+            request.session["session_version"] = individual_user.session_version
+        else:
+            request.session["principal"] = username
         request.session["logout_csrf"] = secrets.token_urlsafe(24)
         return RedirectResponse("/", status_code=303)
 
@@ -370,41 +615,118 @@ def create_app(source: ReportSource | None = None) -> FastAPI:
         request.session.clear()
         return RedirectResponse("/login", status_code=303)
 
+    if auth_mode == "individual":
+        @app.get("/admin/users", response_class=HTMLResponse)
+        def admin_users(request: Request):
+            actor = authenticated_actor_id(request)
+            if not request.state.is_admin:
+                return HTMLResponse("Acesso não autorizado", status_code=403)
+            try:
+                users = identity_store.list_user_access(actor, request.session.get("session_version"))
+                actor_companies = next((set(assigned) for user, _, assigned in users if user.id == actor), set())
+                users = [(user, modules, [company for company in assigned if company in actor_companies])
+                         for user, modules, assigned in users]
+                companies = [item for item in request.state.admin_company_source.companies()
+                             if type(item.get("id")) is int and item["id"] in actor_companies]
+            except PermissionError:
+                return HTMLResponse("Acesso não autorizado", status_code=403)
+            except (sqlite3.Error, OSError, ValueError, TypeError):
+                return HTMLResponse("Não foi possível consultar usuários", status_code=503)
+            return templates.TemplateResponse(request, "admin_users.html", {
+                "users": users, "companies": companies,
+                "actor_id": actor,
+                "csrf": request.session.get("logout_csrf", ""),
+                "meta": page_meta(request),
+            })
+
+        @app.post("/admin/users")
+        async def admin_users_update(request: Request):
+            actor = authenticated_actor_id(request)
+            if not request.state.is_admin or not _request_origin_valid(request):
+                return HTMLResponse("Acesso não autorizado", status_code=403)
+            form = await request.form()
+            if any(len(form.getlist(key)) != 1 for key in form):
+                return HTMLResponse("Solicitação inválida", status_code=400)
+            csrf = form.get("csrf")
+            expected = request.session.get("logout_csrf", "")
+            if not isinstance(csrf, str) or not expected or not secrets.compare_digest(csrf, expected):
+                return HTMLResponse("Solicitação inválida", status_code=403)
+            action = form.get("action")
+            fields = {
+                "create": {"csrf", "action", "login", "password"},
+                "active": {"csrf", "action", "user_id", "value"},
+                "administrator": {"csrf", "action", "user_id", "value"},
+                "password": {"csrf", "action", "user_id", "password"},
+                "module": {"csrf", "action", "user_id", "module", "value"},
+                "company": {"csrf", "action", "user_id", "company", "value"},
+            }
+            if not isinstance(action, str) or action not in fields or set(form) != fields[action] or any(not isinstance(value, str) for value in form.values()):
+                return HTMLResponse("Solicitação inválida", status_code=400)
+            version = request.session.get("session_version")
+            try:
+                if action == "create":
+                    await run_in_threadpool(identity_store.create_user, actor, form["login"], form["password"], actor_version=version)
+                elif action == "password":
+                    await run_in_threadpool(identity_store.replace_password, actor, form["user_id"], form["password"], actor_version=version, require_actor_company_scope=True)
+                else:
+                    if form["value"] not in {"grant", "revoke"}:
+                        raise ValueError("Valor inválido")
+                    granted = form["value"] == "grant"
+                    if action == "active":
+                        await run_in_threadpool(identity_store.set_active, actor, form["user_id"], granted, actor_version=version)
+                    elif action == "administrator":
+                        if type(version) is not int:
+                            raise PermissionError("Sessão inválida")
+                        if form["user_id"] == actor:
+                            raise ValueError("Alteração própria não permitida")
+                        await run_in_threadpool(identity_store.set_administrator, actor, form["user_id"], granted, actor_version=version)
+                    elif action == "module":
+                        await run_in_threadpool(identity_store.change_permission, actor, form["user_id"], module=form["module"], grant=granted, actor_version=version)
+                    else:
+                        raw = form["company"]
+                        if not raw.isascii() or not raw.isdecimal() or len(raw) > 19:
+                            raise ValueError("Empresa inválida")
+                        await run_in_threadpool(identity_store.change_permission, actor, form["user_id"], company=int(raw), grant=granted, actor_version=version, require_actor_company=True)
+            except PermissionError:
+                return HTMLResponse("Acesso não autorizado", status_code=403)
+            except (ValueError, sqlite3.IntegrityError):
+                return HTMLResponse("Não foi possível aplicar a alteração; confira os dados e os administradores ativos", status_code=400)
+            except (sqlite3.Error, OSError):
+                return HTMLResponse("Não foi possível aplicar a alteração", status_code=503)
+            return RedirectResponse("/admin/users?updated=1", status_code=303)
+
     @app.get("/", response_class=HTMLResponse)
-    def dashboard(request: Request):
+    def dashboard(request: Request, company: OptionalCompanyFilter = None):
+        if len(request.query_params.getlist('company')) > 1:
+            raise HTTPException(422, "Parâmetros de filtro conflitantes")
         current = report_source(request)
         today = date.today()
-        vacations = current.vacations()
-        certificates = current.certificates()
-        metrics = {
-            "companies": len(current.companies()),
-            "vacations": sum(
-                vacation_status(r, today) == "próximas do prazo" for r in vacations
-            ),
-            "overdue": sum(aso_status(r, today) == "vencido" for r in certificates),
-            "upcoming": sum(
-                aso_status(r, today) == "próximo do vencimento" for r in certificates
-            ),
-            "unclassified_overdue": sum(
-                aso_status(r, today) == UNKNOWN_EXPIRED_STATUS for r in certificates
-            ),
-            "last_sync": current.last_sync() or "Nunca",
-            "update_state": current.update_state()
-            if isinstance(current, StoredSource)
-            else "Demonstração",
-        }
+        metrics = {}
+        companies = current.companies() if request.state.allowed_modules else []
+        selected = company if company in {item['id'] for item in companies} else None
+        if request.state.allowed_modules:
+            metrics["companies"] = len(current.companies())
+        if "vacations" in request.state.allowed_modules:
+            metrics["vacations"] = len(select_vacations(current, status="próximas do prazo", today=today))
+        if "asos" in request.state.allowed_modules and selected is not None:
+            metrics['overdue'] = len(select_asos(current, company=selected, status='vencido', today=today))
+            metrics['upcoming'] = len(select_asos(current, company=selected, status='próximo do vencimento', today=today))
         return templates.TemplateResponse(
-            request, "dashboard.html", {"metrics": metrics, "meta": page_meta(request)}
+            request, "dashboard.html", {"metrics": metrics, "meta": page_meta(request), "companies": companies, "company": selected}
         )
 
     @app.get("/vacations", response_class=HTMLResponse)
     def vacations_page(
         request: Request,
         company: OptionalCompanyFilter = None,
+        branch: OptionalCompanyFilter = None,
         status: OptionalTextFilter = None,
     ):
         current = report_source(request)
-        rows = select_vacations(current, company=company, status=status)
+        if any(len(request.query_params.getlist(name)) != 1 for name in request.query_params):
+            raise HTTPException(422, "Parâmetros de filtro conflitantes")
+        branches = sorted(_branch_ids(current, company))
+        rows = select_vacations(current, company=company, branch=branch, status=status)
         return templates.TemplateResponse(
             request,
             "vacations.html",
@@ -412,6 +734,8 @@ def create_app(source: ReportSource | None = None) -> FastAPI:
                 "rows": rows,
                 "companies": current.companies(),
                 "company": company,
+                "branch": branch,
+                "branches": branches,
                 "status": status,
                 "meta": page_meta(request),
             },
@@ -421,29 +745,50 @@ def create_app(source: ReportSource | None = None) -> FastAPI:
     def asos_page(
         request: Request,
         company: OptionalCompanyFilter = None,
+        branch: OptionalCompanyFilter = None,
         type: OptionalTextFilter = None,
+        type_key: OptionalTextFilter = None,
         status: OptionalTextFilter = None,
         expiration_from: OptionalDateFilter = None,
         expiration_to: OptionalDateFilter = None,
     ):
         current = report_source(request)
-        rows = select_asos(
+        rows, canonical_key, _ = _request_asos(
+            request,
             current,
             company=company,
+            branch=branch,
             type=type,
+            type_key=type_key,
             status=status,
             expiration_from=expiration_from,
             expiration_to=expiration_to,
         )
+        options = type_options(select_asos(current, company=company))
+        remaining_query = [
+            (name, value)
+            for name, value in request.query_params.multi_items()
+            if name not in {"type", "type_key"}
+        ]
         return templates.TemplateResponse(
             request,
             "asos.html",
             {
                 "rows": rows,
                 "companies": current.companies(),
-                "types": sorted({r["type"] for r in current.certificates()}),
+                "types": options,
+                "aso_readiness": aso_readiness_text(request.state.report_metadata),
                 "company": company,
-                "type_filter": type,
+                "branch": branch,
+                "branches": sorted(_branch_ids(current, company)),
+                "type_filter": canonical_key,
+                "unmatched_type": bool(canonical_key)
+                and not any(option["key"] == canonical_key for option in options),
+                "clear_type_query": urlencode(remaining_query),
+                "type_label": type_label,
+                "export_query": urlencode(
+                    remaining_query + [("type_key", canonical_key)]
+                ),
                 "status": status,
                 "expiration_from": expiration_from,
                 "expiration_to": expiration_to,
@@ -451,21 +796,24 @@ def create_app(source: ReportSource | None = None) -> FastAPI:
             },
         )
 
-    def pdf_response(request, kind, rows, *, company=None):
+    def pdf_response(request, kind, rows, *, company=None, selected_type_label=None):
         current = report_source(request)
+        labels = {'company': 'Empresa', 'branch': 'Filial', 'status': 'Situação',
+                  'type': 'Tipo', 'expiration_from': 'Vencimento de', 'expiration_to': 'Vencimento até'}
+        filters = [f'{labels[key]}: {date.fromisoformat(value).strftime("%d/%m/%Y") if key in {"expiration_from", "expiration_to"} else value}'
+                   for key, value in request.query_params.multi_items() if key in labels and value]
+        if selected_type_label is not None:
+            filters.append('Tipo: ' + selected_type_label)
         try:
             data = render_report(
                 kind,
                 rows,
-                generated_at=datetime.now(),
-                last_sync=current.last_sync(),
-                update_state=current.update_state()
-                if isinstance(current, StoredSource)
-                else "Demonstração",
-                demo=not isinstance(current, StoredSource),
-                unknown_employee_count=current.unknown_employee_count(company=company)
-                if isinstance(current, StoredSource)
-                else 0,
+                generated_at=request.state.report_metadata.evaluated_at,
+                metadata=request.state.report_metadata,
+                unknown_employee_count=_unknown_employee_count(
+                    current, company=company
+                ),
+                filters=filters,
             )
         except ReportLimitError:
             return Response("Relatório excede o limite de registros", status_code=413)
@@ -483,12 +831,15 @@ def create_app(source: ReportSource | None = None) -> FastAPI:
     def vacations_pdf(
         request: Request,
         company: OptionalCompanyFilter = None,
+        branch: OptionalCompanyFilter = None,
         status: OptionalTextFilter = None,
     ):
+        if any(len(request.query_params.getlist(name)) != 1 for name in request.query_params):
+            raise HTTPException(422, "Parâmetros de filtro conflitantes")
         return pdf_response(
             request,
             "vacations",
-            select_vacations(report_source(request), company=company, status=status),
+            select_vacations(report_source(request), company=company, branch=branch, status=status),
             company=company,
         )
 
@@ -496,23 +847,30 @@ def create_app(source: ReportSource | None = None) -> FastAPI:
     def asos_pdf(
         request: Request,
         company: OptionalCompanyFilter = None,
+        branch: OptionalCompanyFilter = None,
         type: OptionalTextFilter = None,
+        type_key: OptionalTextFilter = None,
         status: OptionalTextFilter = None,
         expiration_from: OptionalDateFilter = None,
         expiration_to: OptionalDateFilter = None,
     ):
+        rows, _, selected_type_label = _request_asos(
+            request,
+            report_source(request),
+            company=company,
+            branch=branch,
+            type=type,
+            type_key=type_key,
+            status=status,
+            expiration_from=expiration_from,
+            expiration_to=expiration_to,
+        )
         return pdf_response(
             request,
             "asos",
-            select_asos(
-                report_source(request),
-                company=company,
-                type=type,
-                status=status,
-                expiration_from=expiration_from,
-                expiration_to=expiration_to,
-            ),
+            rows,
             company=company,
+            selected_type_label=selected_type_label,
         )
 
     app.add_middleware(

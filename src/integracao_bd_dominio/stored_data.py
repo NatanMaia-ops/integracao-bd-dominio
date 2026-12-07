@@ -1,9 +1,11 @@
 """Adaptador de leitura do snapshot ativo para o contrato do painel."""
 
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime
 
 from integracao_bd_dominio.report_rules import functional_status
-from integracao_bd_dominio.snapshots import load_snapshot, timestamp_is_future
+from integracao_bd_dominio.limits import data_limits
+from integracao_bd_dominio.provenance import Freshness, SnapshotMetadata, SourceKind, resolve_metadata
+from integracao_bd_dominio.snapshots import load_snapshot, validate_snapshot
 
 
 def _date(value):
@@ -11,17 +13,23 @@ def _date(value):
 
 
 class StoredSource:
-    def __init__(self, path, *, snapshot=None, pinned=False):
+    def __init__(self, path, *, snapshot=None, pinned=False, allow_v3=False):
         self.path = path
         self._pinned = pinned
         self._pinned_snapshot = snapshot
+        self._allow_v3 = allow_v3 is True
 
     def _snapshot(self):
-        return self._pinned_snapshot if self._pinned else load_snapshot(self.path)
+        value = self._pinned_snapshot if self._pinned else load_snapshot(self.path, allow_v3=self._allow_v3)
+        if self._pinned and value is not None and value.get("version") == 3:
+            if not self._allow_v3:
+                raise ValueError("Versão de snapshot incompatível")
+            validate_snapshot({k: v for k, v in value.items() if k not in ("imported_at", "local_import_failure_at")}, allow_v3=True)
+        return value
 
     def for_request(self):
         """Fixa uma versão para todos os métodos usados na mesma resposta."""
-        return StoredSource(self.path, snapshot=self._snapshot(), pinned=True)
+        return StoredSource(self.path, snapshot=self._snapshot(), pinned=True, allow_v3=self._allow_v3)
 
     def companies(self):
         snapshot = self._snapshot()
@@ -33,6 +41,20 @@ class StoredSource:
             if snapshot
             else []
         )
+
+    def snapshot_metadata(self):
+        """Lê somente os escalares da versão já fixada para esta requisição."""
+        if not self._pinned:
+            raise ValueError("Metadados exigem uma versão fixada")
+        snapshot = self._pinned_snapshot
+        return SnapshotMetadata.from_snapshot(snapshot) if snapshot is not None else None
+
+    def branch_ids(self, company):
+        snapshot = self._snapshot()
+        if not snapshot:
+            return set()
+        return {row["i_filiais"] for row in snapshot["employees"]
+                if row["codi_emp"] == company and type(row.get("i_filiais")) is int}
 
     def vacations(self):
         snapshot = self._snapshot()
@@ -51,6 +73,7 @@ class StoredSource:
                 ),
                 "company_id": row["codi_emp"],
                 "company": companies[row["codi_emp"]],
+                "branch_id": employees[(row["codi_emp"], row["i_empregados"])].get("i_filiais"),
                 "employee": employees[(row["codi_emp"], row["i_empregados"])]["nome"],
                 "functional_status": functional_status(
                     employees[(row["codi_emp"], row["i_empregados"])][
@@ -82,17 +105,19 @@ class StoredSource:
                 "id": (
                     row["codi_emp"],
                     row["i_empregados"],
-                    row["i_atestado_ocupacional"],
+                    *((row["fonte_aso"], row["id_aso_origem"]) if snapshot["version"] == 3 else (row["i_atestado_ocupacional"],)),
                 ),
+                **({"fonte_aso": row["fonte_aso"]} if snapshot["version"] == 3 else {}),
                 "company_id": row["codi_emp"],
                 "company": companies[row["codi_emp"]],
+                "branch_id": employees[(row["codi_emp"], row["i_empregados"])].get("i_filiais"),
                 "employee": employees[(row["codi_emp"], row["i_empregados"])]["nome"],
                 "functional_status": functional_status(
                     employees[(row["codi_emp"], row["i_empregados"])][
                         "situacao_funcional"
                     ]
                 ),
-                "type": row["tipo"] or "Código não informado",
+                "type": row["tipo"],
                 "expiration": _date(row["data_vencimento"]),
             }
             for row in snapshot["certificates"]
@@ -118,9 +143,18 @@ class StoredSource:
         snapshot = self._snapshot()
         if not snapshot:
             return "Ainda não importado"
-        generated = datetime.fromisoformat(snapshot["generated_at"])
-        if timestamp_is_future(snapshot["generated_at"]):
+        try:
+            metadata = SnapshotMetadata.from_snapshot(snapshot)
+            state = resolve_metadata(SourceKind.SQLITE, metadata, None, now=datetime.now(UTC),
+                                     future_seconds=data_limits().future_seconds).freshness
+        except (TypeError, ValueError):
             return "Divergência de relógio"
-        if datetime.now(UTC) - generated.astimezone(UTC) > timedelta(days=2):
+        if state is Freshness.INCONSISTENT:
+            return "Divergência de relógio"
+        if state in (Freshness.STALE, Freshness.FAILED_STALE):
             return "Dados desatualizados"
+        if state is Freshness.FAILED:
+            return "Falha local de importação"
+        if state is Freshness.UNCONFIRMED:
+            return "Ainda não importado"
         return "Atualizado"

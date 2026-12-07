@@ -198,7 +198,7 @@ def test_windows_permission_policy_does_not_change_sqlite(tmp_path, monkeypatch)
     assert path.read_bytes() == b"synthetic"
 
 
-def test_permission_failure_after_commit_reports_error_but_data_is_committed(
+def test_permission_failure_before_commit_rolls_back_initial_snapshot(
     tmp_path, monkeypatch
 ):
     from integracao_bd_dominio import snapshots
@@ -213,7 +213,9 @@ def test_permission_failure_after_commit_reports_error_but_data_is_committed(
     )
     with pytest.raises(PermissionError):
         import_snapshot(path, data)
-    assert load_snapshot(path)["snapshot_id"] == data["snapshot_id"]
+    with sqlite3.connect(path) as connection:
+        assert connection.execute("SELECT name FROM sqlite_master WHERE name = 'snapshot_meta'").fetchone() is None
+    assert load_snapshot(path) is None
     if os.name != "nt":
         assert stat.S_IMODE(path.stat().st_mode) == 0o600
 
@@ -221,7 +223,7 @@ def test_permission_failure_after_commit_reports_error_but_data_is_committed(
 @pytest.mark.parametrize(
     "change",
     [
-        {"version": 2},
+        {"version": 3},
         {
             "employees": [
                 {
@@ -301,6 +303,7 @@ def test_stored_source_and_web_modes(tmp_path, monkeypatch):
         "IBD_WEB_USER": "test",
         "IBD_WEB_PASSWORD": "synthetic_secret",
         "IBD_WEB_SESSION_SECRET": "synthetic_session_secret_longer_than_32",
+        "IBD_WEB_COMPANY_AUTHORIZATION": '{"test":[1]}',
     }.items():
         monkeypatch.setenv(name, value)
     monkeypatch.setenv("IBD_WEB_DATA_MODE", "persistent")
@@ -317,19 +320,19 @@ def test_stored_source_and_web_modes(tmp_path, monkeypatch):
     client.post(
         "/login", data={"user": "test", "password": "synthetic_secret", "csrf": csrf}
     )
-    assert "Ainda não importado" in client.get("/").text
+    assert "Nenhum snapshot disponível" in client.get("/").text
     assert "Pessoa Fictícia" not in client.get("/vacations").text
     old = snapshot(generated_at=(datetime.now(UTC) - timedelta(days=3)).isoformat())
     import_snapshot(path, old)
-    assert source.update_state() == "Dados desatualizados"
+    assert source.update_state() == "Atualizado"
     assert source.companies() == [{"id": 1, "name": "Empresa Sintética"}]
     assert source.vacations()[0]["functional_status"] == "desconhecida"
     assert source.certificates()[0]["expiration"] is None
     assert source.last_sync() == load_snapshot(path)["imported_at"]
-    assert "Dados desatualizados" in client.get("/").text
+    assert "geração informada do snapshot está fora da janela" in client.get("/").text
     assert "Pessoa Sintética" in client.get("/vacations").text
-    assert "Dados desatualizados" in client.get("/vacations").text
-    assert "Dados desatualizados" in client.get("/asos").text
+    assert "geração informada do snapshot está fora da janela" in client.get("/vacations").text
+    assert "geração informada do snapshot está fora da janela" in client.get("/asos").text
     assert "Pessoa Fictícia" not in client.get("/asos").text
     monkeypatch.setenv("IBD_WEB_DATA_MODE", "demo")
     assert create_app().state.data_mode == "demo"

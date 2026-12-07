@@ -27,6 +27,13 @@ from integracao_bd_dominio.snapshots import (
 from integracao_bd_dominio.stored_data import StoredSource
 from integracao_bd_dominio.web import create_app
 
+# Em POSIX, a custódia exige identidade SFTP separada (modo compartilhado, que depende
+# de chown/root); sem ela o receptor recusa a importação por desenho.
+custody_platform = pytest.mark.skipif(
+    os.name != "nt",
+    reason="Custódia POSIX exige modo compartilhado com identidade SFTP separada (root/Docker)",
+)
+
 
 def sample(
     *,
@@ -65,6 +72,7 @@ def sample(
 def web_client(monkeypatch, source=None):
     monkeypatch.setenv("IBD_WEB_ENV", "development")
     monkeypatch.setenv("IBD_WEB_USER", "usuario_sintetico")
+    monkeypatch.setenv("IBD_WEB_COMPANY_AUTHORIZATION", '{"usuario_sintetico":[1,2]}')
     monkeypatch.setenv("IBD_WEB_PASSWORD", "senha_sintetica")
     monkeypatch.setenv(
         "IBD_WEB_SESSION_SECRET", "segredo_sintetico_longo_para_testes_123456789"
@@ -135,8 +143,9 @@ def test_pdf_limit_refuses_complete_export_without_partial_file(monkeypatch):
     monkeypatch.setenv("IBD_MAX_PDF_ROWS", "1")
     client = web_client(monkeypatch)
     sign_in(client)
-    assert client.get("/asos").status_code == 200
-    excessive = client.get("/asos.pdf")
+    assert client.get("/asos?company=1").status_code == 200
+    # A empresa 1 da fonte demo tem dois ASOs elegíveis, acima do limite de 1.
+    excessive = client.get("/asos.pdf?company=1")
     assert excessive.status_code == 413
     assert not excessive.content.startswith(b"%PDF-")
     assert (
@@ -154,83 +163,95 @@ def test_pdf_limit_refuses_complete_export_without_partial_file(monkeypatch):
         )
 
 
-def test_corrupt_older_file_is_quarantined_and_valid_newer_imported(tmp_path):
-    inbox = tmp_path / "inbox"
+def attempt_receiver(tmp_path, monkeypatch):
+    inbox, control = tmp_path / "inbox", tmp_path / "control"
     inbox.mkdir(mode=0o700)
-    initialize_history(inbox)
+    control.mkdir(mode=0o700)
+    monkeypatch.setenv("IBD_RECEIVER_STATE_DIR", str(control))
+    initialize_history(control)
+    return inbox, control
+
+
+def publish_attempt(inbox, data=None, *, content=None):
+    """Tentativa R2.3.5: par snapshot/manifesto e marcador publicado por último."""
+    name = f"{data['snapshot_id'] if data else uuid4()}.snapshot.json"
+    folder = inbox / ("attempt-" + uuid4().hex)
+    folder.mkdir(mode=0o700)
+    content = json.dumps(data).encode("utf-8") if content is None else content
+    manifest = json.dumps(sync._manifest(content, data, name)).encode("ascii") if data else b"{}"
+    (folder / name).write_bytes(content)
+    (folder / (name + ".manifest.json")).write_bytes(manifest)
+    (folder / "ready").write_bytes(manifest)
+    for entry in folder.iterdir():
+        entry.chmod(0o600)
+    return folder / name
+
+
+@custody_platform
+def test_corrupt_older_file_is_quarantined_and_valid_newer_imported(tmp_path, monkeypatch):
+    inbox, control = attempt_receiver(tmp_path, monkeypatch)
     db = tmp_path / "panel.sqlite3"
     old = sample(generated_at=(datetime.now(UTC) - timedelta(days=1)).isoformat())
     import_snapshot(db, old)
-    bad = inbox / f"{uuid4()}.snapshot.json"
-    bad.write_text("{invalid", encoding="utf-8")
-    bad.chmod(0o600)
+    bad = publish_attempt(inbox, content=b"{invalid")
     newer = sample(company_name="Empresa Atualizada")
-    valid_path = inbox / f"{newer['snapshot_id']}.snapshot.json"
-    valid_path.write_text(json.dumps(newer), encoding="utf-8")
-    valid_path.chmod(0o600)
+    publish_attempt(inbox, newer)
     assert sync.import_inbox(inbox, db) == 1
     assert load_snapshot(db)["companies"][0]["nome_emp"] == "Empresa Atualizada"
-    assert not bad.exists()
-    assert len(list((inbox / ".quarantine").glob("*.invalid"))) == 1
-    status = json.loads((inbox / "receiver.status.json").read_text())
+    # A rejeição fica registrada na custódia; a entrada do remetente não é alterada.
+    assert bad.read_bytes() == b"{invalid"
+    assert (control / "custody" / bad.parent.name / "rejected.json").exists()
+    status = json.loads((control / "receiver.status.json").read_text())
     assert status["status"] == "imported_with_rejections"
     assert status["rejected_files"] == 1
     assert "Pessoa" not in json.dumps(status)
+    assert "Pessoa" not in (control / "custody" / bad.parent.name / "rejected.json").read_text()
     assert sync.import_inbox(inbox, db) == 0
 
 
+@custody_platform
 def test_excessive_inbox_file_is_quarantined_without_loading(tmp_path, monkeypatch):
     monkeypatch.setenv("IBD_MAX_SNAPSHOT_BYTES", "1024")
-    inbox = tmp_path / "inbox"
-    inbox.mkdir(mode=0o700)
-    initialize_history(inbox)
-    path = inbox / f"{uuid4()}.snapshot.json"
-    path.write_bytes(b"x" * 1025)
-    path.chmod(0o600)
+    inbox, control = attempt_receiver(tmp_path, monkeypatch)
+    path = publish_attempt(inbox, content=b"x" * 1025)
     assert sync.import_inbox(inbox, tmp_path / "panel.sqlite3") == 0
-    assert not path.exists()
-    assert len(list((inbox / ".quarantine").glob("*.invalid"))) == 1
+    assert path.exists()
+    # Recusado antes da cópia: os bytes excessivos não chegam à custódia.
+    custody = control / "custody" / path.parent.name
+    assert sorted(entry.name for entry in custody.iterdir()) == ["rejected.json"]
 
 
-def test_future_file_cannot_block_a_valid_update(tmp_path):
-    inbox = tmp_path / "inbox"
-    inbox.mkdir(mode=0o700)
-    initialize_history(inbox)
+@custody_platform
+def test_future_file_cannot_block_a_valid_update(tmp_path, monkeypatch):
+    inbox, control = attempt_receiver(tmp_path, monkeypatch)
     db = tmp_path / "panel.sqlite3"
     old = sample(generated_at=(datetime.now(UTC) - timedelta(days=1)).isoformat())
     import_snapshot(db, old)
     future = sample(generated_at=(datetime.now(UTC) + timedelta(days=1)).isoformat())
-    future_path = inbox / f"{future['snapshot_id']}.snapshot.json"
-    future_path.write_text(json.dumps(future), encoding="utf-8")
-    future_path.chmod(0o600)
+    future_path = publish_attempt(inbox, future)
     current = sample(company_name="Empresa Atualizada")
-    current_path = inbox / f"{current['snapshot_id']}.snapshot.json"
-    current_path.write_text(json.dumps(current), encoding="utf-8")
-    current_path.chmod(0o600)
+    publish_attempt(inbox, current)
     assert sync.import_inbox(inbox, db) == 1
     assert load_snapshot(db)["snapshot_id"] == current["snapshot_id"]
-    assert not future_path.exists()
+    assert (control / "custody" / future_path.parent.name / "rejected.json").exists()
 
 
+@custody_platform
 def test_quarantine_failure_preserves_previous_snapshot(tmp_path, monkeypatch):
-    inbox = tmp_path / "inbox"
-    inbox.mkdir(mode=0o700)
-    initialize_history(inbox)
+    inbox, control = attempt_receiver(tmp_path, monkeypatch)
     db = tmp_path / "panel.sqlite3"
     old = sample()
     import_snapshot(db, old)
-    broken = inbox / f"{uuid4()}.snapshot.json"
-    broken.write_text("invalid", encoding="utf-8")
-    broken.chmod(0o600)
+    broken = publish_attempt(inbox, content=b"invalid")
     monkeypatch.setattr(
-        sync, "_quarantine", lambda *args: (_ for _ in ()).throw(OSError("falha"))
+        sync, "_write_private", lambda *args: (_ for _ in ()).throw(OSError("falha"))
     )
     with pytest.raises(OSError):
         sync.import_inbox(inbox, db)
     assert broken.exists()
     assert load_snapshot(db)["snapshot_id"] == old["snapshot_id"]
     assert (
-        json.loads((inbox / "receiver.status.json").read_text())["status"] == "failed"
+        json.loads((control / "receiver.status.json").read_text())["status"] == "failed"
     )
 
 

@@ -5,10 +5,10 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{% block title %}IBD-5{% endblock %} · Integração BD Domínio</title>
-  <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet">
   <link href="{{ request.url_for('static', path='app.css') }}" rel="stylesheet">
 </head>
 <body class="{% if request.session.get('authenticated') %}app-body{% else %}login-body{% endif %}">
+<a class="skip-link" href="#main-content">Ir para o conteúdo principal</a>
 {% if request.session.get('authenticated') %}
   <div class="app-shell">
     <aside class="sidebar" aria-label="Navegação principal">
@@ -16,18 +16,20 @@
       <div class="sidebar-label">RELATÓRIOS</div>
       <nav class="side-nav">
         <a href="/" class="{% if request.url.path == '/' %}active{% endif %}" {% if request.url.path == '/' %}aria-current="page"{% endif %}>{{ icon('grid') }}<span>Visão geral</span></a>
-        <a href="/vacations" class="{% if request.url.path == '/vacations' %}active{% endif %}" {% if request.url.path == '/vacations' %}aria-current="page"{% endif %}>{{ icon('calendar') }}<span>Férias</span></a>
-        <a href="/asos" class="{% if request.url.path == '/asos' %}active{% endif %}" {% if request.url.path == '/asos' %}aria-current="page"{% endif %}>{{ icon('heart') }}<span>ASOs</span></a>
+        {% if 'vacations' in request.state.allowed_modules %}<a href="/vacations" class="{% if request.url.path == '/vacations' %}active{% endif %}" {% if request.url.path == '/vacations' %}aria-current="page"{% endif %}>{{ icon('calendar') }}<span>Férias</span></a>{% endif %}
+        {% if 'asos' in request.state.allowed_modules %}<a href="/asos" class="{% if request.url.path == '/asos' %}active{% endif %}" {% if request.url.path == '/asos' %}aria-current="page"{% endif %}>{{ icon('heart') }}<span>ASOs</span></a>{% endif %}
+        {% if request.state.is_admin %}<a href="/admin/users"><span>Administração de usuários</span></a>{% endif %}
       </nav>
-      <div class="sidebar-bottom"><span class="sidebar-mode">{{ icon('shield') }} {{ 'Ambiente de demonstração' if meta.mode == 'demo' else 'Dados persistidos' }}</span><form method="post" action="/logout"><input type="hidden" name="csrf" value="{{ request.session.get('logout_csrf', '') }}"><button class="logout-button" type="submit">{{ icon('logout') }} Sair do painel</button></form></div>
+      <div class="sidebar-bottom"><span class="sidebar-mode">{{ icon('shield') }} {{ meta.source_label }}</span><form method="post" action="/logout"><input type="hidden" name="csrf" value="{{ request.session.get('logout_csrf', '') }}"><button class="logout-button" type="submit">{{ icon('logout') }} Sair do painel</button></form></div>
     </aside>
     <div class="main-column">
-      <header class="topbar"><div class="container-fluid topbar-inner"><a class="mobile-brand" href="/" aria-label="Continus Contabilidade, início"><picture><source media="(max-width: 380px)" srcset="{{ request.url_for('static', path='brand/continus-symbol.svg') }}"><img class="mobile-brand-logo" src="{{ request.url_for('static', path='brand/continus-horizontal-light.svg') }}" alt="Continus Contabilidade"></picture></a><span class="topbar-label">Painel de relatórios</span><span class="topbar-status">{{ icon('clock') }} Sincronização: {{ meta.last_sync }}</span></div></header>
-      <nav class="mobile-nav" aria-label="Navegação móvel"><a href="/" {% if request.url.path == '/' %}aria-current="page"{% endif %}>{{ icon('grid') }}<span>Início</span></a><a href="/vacations" {% if request.url.path == '/vacations' %}aria-current="page"{% endif %}>{{ icon('calendar') }}<span>Férias</span></a><a href="/asos" {% if request.url.path == '/asos' %}aria-current="page"{% endif %}>{{ icon('heart') }}<span>ASOs</span></a><form method="post" action="/logout"><input type="hidden" name="csrf" value="{{ request.session.get('logout_csrf', '') }}"><button type="submit">{{ icon('logout') }}<span>Sair</span></button></form></nav>
+      <header class="topbar"><div class="container-fluid topbar-inner"><a class="mobile-brand" href="/" aria-label="Continus Contabilidade, início"><picture><source media="(max-width: 380px)" srcset="{{ request.url_for('static', path='brand/continus-symbol.svg') }}"><img class="mobile-brand-logo" src="{{ request.url_for('static', path='brand/continus-horizontal-light.svg') }}" alt="Continus Contabilidade"></picture></a><span class="topbar-label">Painel de relatórios</span><span class="topbar-status" data-imported-at="{{ meta.last_import_iso }}">{{ icon('clock') }} Última importação local bem-sucedida: {{ meta.last_import }}</span></div></header>
+      <nav class="mobile-nav" aria-label="Navegação móvel"><a href="/" {% if request.url.path == '/' %}aria-current="page"{% endif %}>{{ icon('grid') }}<span>Início</span></a>{% if 'vacations' in request.state.allowed_modules %}<a href="/vacations" {% if request.url.path == '/vacations' %}aria-current="page"{% endif %}>{{ icon('calendar') }}<span>Férias</span></a>{% endif %}{% if 'asos' in request.state.allowed_modules %}<a href="/asos" {% if request.url.path == '/asos' %}aria-current="page"{% endif %}>{{ icon('heart') }}<span>ASOs</span></a>{% endif %}<form method="post" action="/logout"><input type="hidden" name="csrf" value="{{ request.session.get('logout_csrf', '') }}"><button type="submit">{{ icon('logout') }}<span>Sair</span></button></form></nav>
       <main class="content container-fluid" id="main-content">
-        {% if meta.mode == 'demo' %}<div class="notice notice-demo" role="status">{{ icon('info') }} <span><strong>Dados fictícios para demonstração.</strong> Nenhuma sincronização com o Domínio.</span></div>{% endif %}
-        {% if meta.update_state in ['Dados desatualizados', 'Ainda não importado', 'Divergência de relógio'] %}<div class="notice notice-warning" role="alert">{{ icon('alert') }} <span><strong>{{ meta.update_state }}.</strong> {{ 'Verifique os relógios da origem e do servidor.' if meta.update_state == 'Divergência de relógio' else ('A última carga pode não refletir a situação atual.' if meta.update_state == 'Dados desatualizados' else 'Nenhum snapshot válido foi importado.') }}</span></div>{% endif %}
-        {% if meta.unknown_employees %}<div class="notice notice-warning" role="alert">{{ icon('alert') }} <span><strong>Classificação funcional pendente para {{ meta.unknown_employees }} funcionário(s) no conjunto atual.</strong> ASOs vencidos desses vínculos não entram no indicador de vencidos.</span></div>{% endif %}
+        <div class="notice notice-demo" role="status">{{ icon('info') }} <span>{{ meta.provenance_notice }}</span></div>
+        <div class="notice notice-warning" role="status">{{ icon('clock') }} <span><strong>{{ meta.update_state }}.</strong> Geração informada do snapshot: {{ meta.snapshot_generated }}. {{ meta.sync_notice }}</span></div>
+        {% if meta.generation_stale %}<div class="notice notice-warning" role="status">A geração informada do snapshot está fora da janela de recência; os dados podem estar desatualizados.</div>{% endif %}
+        {% if meta.unknown_employees %}<div class="notice notice-warning" role="alert">{{ icon('alert') }} <span><strong>Classificação funcional pendente para {{ meta.unknown_employees }} funcionário(s) no conjunto atual.</strong> ASOs desses vínculos não entram no relatório operacional. O relatório pode estar incompleto enquanto houver situações não classificadas.</span></div>{% endif %}
         {% block content %}{% endblock %}
       </main>
     </div>

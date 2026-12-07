@@ -24,6 +24,13 @@ ROOT = POSIX and os.geteuid() == 0
 posix_only = pytest.mark.skipif(not POSIX, reason="Permissões POSIX")
 root_only = pytest.mark.skipif(not ROOT, reason="chown real exige root (Docker)")
 
+# Em POSIX, a custódia exige identidade SFTP separada (modo compartilhado, que depende
+# de chown/root); sem ela o receptor recusa a importação por desenho.
+custody_platform = pytest.mark.skipif(
+    os.name != "nt",
+    reason="Custódia POSIX exige modo compartilhado com identidade SFTP separada (root/Docker)",
+)
+
 IDENTITY_VARIABLES = (
     "IBD_INBOX_OWNER_UID",
     "IBD_INBOX_SENDER_UID",
@@ -68,6 +75,24 @@ def deliver(inbox, data, *, mode=0o600, uid=None, gid=None):
     return path
 
 
+def deliver_attempt(inbox, data=None, *, name=None, content=None, manifest=None):
+    """Publica como o sender R2.3.5: tentativa própria, par e marcador de conclusão."""
+    folder = inbox / ("attempt-" + uuid4().hex)
+    folder.mkdir(mode=0o700)
+    if data is not None:
+        name = f"{data['snapshot_id']}.snapshot.json"
+        content = json.dumps(data).encode("utf-8")
+        manifest = json.dumps(sync._manifest(content, data, name)).encode("ascii")
+    path = folder / name
+    path.write_bytes(content)
+    (folder / (name + ".manifest.json")).write_bytes(manifest)
+    (folder / "ready").write_bytes(manifest)
+    if POSIX:
+        for entry in folder.iterdir():
+            entry.chmod(0o600)
+    return path
+
+
 def age(path, days):
     moment = (datetime.now(UTC) - timedelta(days=days)).timestamp()
     os.utime(path, (moment, moment), follow_symlinks=False)
@@ -81,6 +106,43 @@ def legacy_with_state(tmp_path, monkeypatch):
     return inbox, state, tmp_path / "panel.sqlite3"
 
 
+POSIX_CUSTODY_PENDING = (
+    "Pendência de homologação: custódia POSIX exige modo compartilhado com UID SFTP "
+    "separado e chown real (root em laboratório autorizado)"
+)
+
+
+@pytest.fixture
+def custody_receiver(request, tmp_path, monkeypatch):
+    """Receptor com custódia: local no Windows; compartilhado (root) em POSIX."""
+    if os.name == "nt":
+        inbox, state, db = legacy_with_state(tmp_path, monkeypatch)
+        publish = lambda data=None, **options: deliver_attempt(inbox, data, **options)
+        own = lambda path: None
+    elif ROOT:
+        env = request.getfixturevalue("shared")
+        inbox, state, db = env.inbox, env.state, env.db
+        publish = env.deliver_attempt
+        own = lambda path: os.chown(path, env.sender, env.gid, follow_symlinks=False)
+    else:
+        pytest.skip(POSIX_CUSTODY_PENDING)
+
+    class Receiver:
+        pass
+
+    receiver = Receiver()
+    receiver.inbox, receiver.state, receiver.db = inbox, state, db
+    receiver.publish, receiver.own = publish, own
+    return receiver
+
+
+def custody_record(state, path):
+    folder = state / "custody" / path.parent.name
+    return sorted(entry.name for entry in folder.iterdir()), json.loads(
+        (folder / "rejected.json").read_text()
+    )
+
+
 # --- Configuração e compatibilidade -------------------------------------------------
 
 
@@ -90,30 +152,31 @@ def test_default_layout_keeps_controls_in_inbox(tmp_path):
     layout = sync.receiver_layout(inbox)
     assert layout.control == layout.inbox == inbox.resolve()
     assert not layout.shared
-    data = sample()
-    deliver(inbox, data)
-    assert sync.import_inbox(inbox, tmp_path / "panel.sqlite3") == 1
+    # Sem diretório de controle separado não há custódia privada: nada é importado.
+    path = deliver_attempt(inbox, sample())
+    with pytest.raises(ValueError, match="Custódia"):
+        sync.import_inbox(inbox, tmp_path / "panel.sqlite3")
     status = json.loads((inbox / "receiver.status.json").read_text())
-    assert status["status"] == "imported"
-    assert status["inspection_required"] == 0
+    assert status["status"] == "failed"
+    assert path.exists() and not (inbox / "custody").exists()
+    assert load_snapshot(tmp_path / "panel.sqlite3") is None
 
 
+@custody_platform
 def test_state_directory_holds_lock_status_and_quarantine(tmp_path, monkeypatch):
     inbox, state, db = legacy_with_state(tmp_path, monkeypatch)
-    good = sample()
-    deliver(inbox, good)
-    bad = inbox / f"{uuid4()}.snapshot.json"
-    bad.write_text("inválido")
-    if POSIX:
-        bad.chmod(0o600)
+    good = deliver_attempt(inbox, sample())
+    name = f"{uuid4()}.snapshot.json"
+    bad = deliver_attempt(inbox, name=name, content="inválido".encode(), manifest=b"{}")
+    before = sorted(path.name for path in inbox.iterdir())
     assert sync.import_inbox(inbox, db) == 1
-    assert sorted(path.name for path in inbox.iterdir()) == [
-        f"{good['snapshot_id']}.snapshot.json"
-    ]
+    assert sorted(path.name for path in inbox.iterdir()) == before  # Entrada nunca alterada.
     assert json.loads((state / "receiver.status.json").read_text())["status"] == (
         "imported_with_rejections"
     )
-    assert len(list((state / ".quarantine").glob("*.invalid"))) == 1
+    assert (state / "custody" / good.parent.name / "imported.json").exists()
+    assert (state / "custody" / bad.parent.name / "rejected.json").exists()
+    assert not (state / ".quarantine").exists()
     assert not (state / ".receiver.lock").exists()
 
 
@@ -207,11 +270,14 @@ def test_shared_mode_requires_state_directory(tmp_path, monkeypatch):
 # --- Leitura segura e entradas hostis -----------------------------------------------
 
 
+@custody_platform
 def test_directory_entry_is_reported_without_aborting_import(tmp_path, monkeypatch):
     inbox, state, db = legacy_with_state(tmp_path, monkeypatch)
-    odd = inbox / f"{uuid4()}.snapshot.json"
-    odd.mkdir()
-    deliver(inbox, sample())
+    holder = deliver_attempt(inbox, sample())
+    odd = holder.parent / holder.name
+    odd.unlink()
+    odd.mkdir()  # Entrada não regular no lugar do snapshot da tentativa.
+    deliver_attempt(inbox, sample())
     assert sync.import_inbox(inbox, db) == 1
     assert odd.is_dir()  # Não é movida nem apagada automaticamente.
     status = json.loads((state / "receiver.status.json").read_text())
@@ -221,52 +287,59 @@ def test_directory_entry_is_reported_without_aborting_import(tmp_path, monkeypat
 
 
 @posix_only
-def test_fifo_entry_does_not_block_receiver(tmp_path, monkeypatch):
-    inbox, state, db = legacy_with_state(tmp_path, monkeypatch)
-    fifo = inbox / f"{uuid4()}.snapshot.json"
-    os.mkfifo(fifo, 0o600)
-    assert sync.import_inbox(inbox, db) == 0
-    assert stat.S_ISFIFO(fifo.lstat().st_mode)
-    assert (
-        json.loads((state / "receiver.status.json").read_text())["inspection_required"]
-        == 1
-    )
+def test_fifo_entry_does_not_block_receiver(custody_receiver):
+    receiver = custody_receiver
+    path = receiver.publish(sample())
+    path.unlink()
+    os.mkfifo(path, 0o640)
+    receiver.own(path)
+    assert sync.import_inbox(receiver.inbox, receiver.db) == 0
+    assert stat.S_ISFIFO(path.lstat().st_mode)  # Nunca aberta, movida ou apagada.
+    names, record = custody_record(receiver.state, path)
+    assert names == ["rejected.json"] and record["reason"] == "unsafe_entry"
+    status = json.loads((receiver.state / "receiver.status.json").read_text())
+    assert status["inspection_required"] == 1
 
 
-def test_symlink_is_quarantined_without_reading_target(tmp_path, monkeypatch):
-    inbox, state, db = legacy_with_state(tmp_path, monkeypatch)
+def test_symlink_is_quarantined_without_reading_target(custody_receiver, tmp_path):
+    receiver = custody_receiver
     outside = tmp_path / "fora.json"
     secret = sample(company="Alvo Externo")
     outside.write_text(json.dumps(secret))
-    link = inbox / f"{secret['snapshot_id']}.snapshot.json"
+    path = receiver.publish(secret)
+    path.unlink()
     try:
-        link.symlink_to(outside)
+        path.symlink_to(outside)
     except OSError:
         pytest.skip("symlink indisponível neste ambiente")
-    assert sync.import_inbox(inbox, db) == 0
-    assert load_snapshot(db) is None
+    receiver.own(path)
+    assert sync.import_inbox(receiver.inbox, receiver.db) == 0
+    assert load_snapshot(receiver.db) is None
     assert outside.read_text() == json.dumps(secret)
-    moved = list((state / ".quarantine").iterdir())
-    assert len(moved) == 1 and moved[0].is_symlink()
+    assert path.is_symlink()  # A entrada do remetente é preservada.
+    names, record = custody_record(receiver.state, path)
+    assert names == ["rejected.json"] and record["reason"] == "invalid_attempt"
 
 
 @posix_only
-def test_hard_linked_snapshot_is_quarantined(tmp_path, monkeypatch):
-    inbox, state, db = legacy_with_state(tmp_path, monkeypatch)
-    data = sample()
-    path = deliver(inbox, data)
+def test_hard_linked_snapshot_is_quarantined(custody_receiver, tmp_path):
+    # No Windows o número de links não é verificado; exigência apenas POSIX.
+    receiver = custody_receiver
+    path = receiver.publish(sample())
     os.link(path, tmp_path / "outra-referencia")
-    assert sync.import_inbox(inbox, db) == 0
-    assert load_snapshot(db) is None
-    assert (tmp_path / "outra-referencia").exists()
-    assert len(list((state / ".quarantine").glob("*.invalid"))) == 1
+    assert sync.import_inbox(receiver.inbox, receiver.db) == 0
+    assert load_snapshot(receiver.db) is None
+    assert (tmp_path / "outra-referencia").exists() and path.exists()
+    names, record = custody_record(receiver.state, path)
+    assert names == ["rejected.json"] and record["reason"] == "invalid_attempt"
 
 
+@custody_platform
 def test_content_change_during_read_is_rejected(tmp_path, monkeypatch):
     inbox, state, db = legacy_with_state(tmp_path, monkeypatch)
     previous = sample(generated_at=datetime.now(UTC) - timedelta(days=1))
     import_snapshot(db, previous)
-    path = deliver(inbox, sample())
+    path = deliver_attempt(inbox, sample())
     real_read = os.read
     changed = []
 
@@ -283,12 +356,15 @@ def test_content_change_during_read_is_rejected(tmp_path, monkeypatch):
     monkeypatch.setattr(os, "read", real_read)
     assert changed
     assert load_snapshot(db)["snapshot_id"] == previous["snapshot_id"]
-    assert len(list((state / ".quarantine").glob("*.invalid"))) == 1
+    # Rejeitada antes da cópia: nenhum byte instável entra na custódia.
+    custody = state / "custody" / path.parent.name
+    assert sorted(entry.name for entry in custody.iterdir()) == ["rejected.json"]
 
 
+@custody_platform
 def test_replacement_between_check_and_open_is_rejected(tmp_path, monkeypatch):
     inbox, state, db = legacy_with_state(tmp_path, monkeypatch)
-    path = deliver(inbox, sample())
+    path = deliver_attempt(inbox, sample())
     impostor = sample(company="Substituto")
     staged = tmp_path / "staged.json"
     staged.write_text(json.dumps({**impostor, "snapshot_id": path.name[:36]}))
@@ -305,19 +381,16 @@ def test_replacement_between_check_and_open_is_rejected(tmp_path, monkeypatch):
     assert sync.import_inbox(inbox, db) == 0
     monkeypatch.setattr(os, "open", real_open)
     assert load_snapshot(db) is None
-    assert path.is_file()
+    assert path.is_file()  # A entrada do remetente nunca é movida nem apagada.
     assert not (state / ".quarantine").exists()
-    assert (
-        json.loads((state / "receiver.status.json").read_text())["inspection_required"]
-        == 1
-    )
+    assert json.loads((state / "receiver.status.json").read_text())["rejected_files"] == 1
+    assert (state / "custody" / path.parent.name / "rejected.json").exists()
 
 
-def test_inspected_replacement_can_be_rejected_later(tmp_path, monkeypatch):
-    from integracao_bd_dominio.incidents import list_pending_incidents
-
+@custody_platform
+def test_rejected_replacement_is_not_reprocessed_later(tmp_path, monkeypatch):
     inbox, state, db = legacy_with_state(tmp_path, monkeypatch)
-    path = deliver(inbox, sample())
+    path = deliver_attempt(inbox, sample())
     staged = tmp_path / "invalid.json"
     staged.write_bytes(b"synthetic invalid")
     if POSIX:
@@ -334,17 +407,15 @@ def test_inspected_replacement_can_be_rejected_later(tmp_path, monkeypatch):
         assert sync.import_inbox(inbox, db) == 0
     assert path.exists()
     assert sync.import_inbox(inbox, db) == 0
-    assert not path.exists()
-    assert {row["quarantine_status"] for row in list_pending_incidents(state)} == {
-        "not_applicable",
-        "confirmed",
-    }
+    status = json.loads((state / "receiver.status.json").read_text())
+    assert status["status"] == "unchanged" and status["rejected_files"] == 0
+    assert path.read_bytes() == b"synthetic invalid"  # Preservada para inspeção.
 
 
 @posix_only
-def test_symlink_swapped_after_check_is_not_followed(tmp_path, monkeypatch):
-    inbox, state, db = legacy_with_state(tmp_path, monkeypatch)
-    path = deliver(inbox, sample())
+def test_symlink_swapped_after_check_is_not_followed(custody_receiver, tmp_path, monkeypatch):
+    receiver = custody_receiver
+    path = receiver.publish(sample())
     outside = tmp_path / "fora.json"
     target = sample(company="Alvo Externo")
     outside.write_text(json.dumps({**target, "snapshot_id": path.name[:36]}))
@@ -352,40 +423,43 @@ def test_symlink_swapped_after_check_is_not_followed(tmp_path, monkeypatch):
     real_open = os.open
 
     def swap_then_open(name, flags, *args, **kwargs):
-        if flags == sync._READ_FLAGS and Path(name) == path and not path.is_symlink():
+        # Em POSIX a leitura usa dir_fd e nome relativo dentro da tentativa.
+        if flags == sync._READ_FLAGS and Path(name).name == path.name and not path.is_symlink():
             path.unlink()
             path.symlink_to(outside)
+            receiver.own(path)
         return real_open(name, flags, *args, **kwargs)
 
     monkeypatch.setattr(os, "open", swap_then_open)
-    assert sync.import_inbox(inbox, db) == 0
+    assert sync.import_inbox(receiver.inbox, receiver.db) == 0
     monkeypatch.setattr(os, "open", real_open)
-    assert load_snapshot(db) is None
+    assert load_snapshot(receiver.db) is None
     assert outside.exists()
     assert path.is_symlink()
-    assert not (state / ".quarantine").exists()
+    names, record = custody_record(receiver.state, path)
+    assert names == ["rejected.json"] and record["reason"] == "invalid_attempt"
 
 
+@custody_platform
 def test_cross_mount_quarantine_fails_safely(tmp_path, monkeypatch):
+    # No protocolo por tentativa, a publicação na custódia substitui a quarentena.
     inbox, state, db = legacy_with_state(tmp_path, monkeypatch)
     previous = sample(generated_at=datetime.now(UTC) - timedelta(days=1))
     import_snapshot(db, previous)
-    bad = inbox / f"{uuid4()}.snapshot.json"
-    bad.write_text("inválido")
-    if POSIX:
-        bad.chmod(0o600)
-    real_replace = os.replace
+    path = deliver_attempt(inbox, sample())
+    real_rename = os.rename
 
     def cross_device(source, destination, *args, **kwargs):
-        if Path(source) == bad:
+        if Path(destination).parent == state / "custody":
             raise OSError(errno.EXDEV, "Invalid cross-device link")
-        return real_replace(source, destination, *args, **kwargs)
+        return real_rename(source, destination, *args, **kwargs)
 
-    monkeypatch.setattr(os, "replace", cross_device)
-    with pytest.raises(RuntimeError, match="montagem"):
+    monkeypatch.setattr(os, "rename", cross_device)
+    with pytest.raises(OSError):
         sync.import_inbox(inbox, db)
-    monkeypatch.setattr(os, "replace", real_replace)
-    assert bad.exists()
+    monkeypatch.setattr(os, "rename", real_rename)
+    assert path.exists()
+    assert list((state / "custody").iterdir()) == []  # Sem cópia parcial publicada.
     assert load_snapshot(db)["snapshot_id"] == previous["snapshot_id"]
     assert json.loads((state / "receiver.status.json").read_text())["status"] == (
         "failed"
@@ -455,20 +529,31 @@ def shared(tmp_path, monkeypatch):
     env.deliver = lambda data, mode=0o640, uid=sender, group=gid: deliver(
         inbox, data, mode=mode, uid=uid, gid=group
     )
+
+    def deliver_shared_attempt(data=None, *, mode=0o640, uid=sender, group=gid, **options):
+        path = deliver_attempt(inbox, data, **options)
+        for entry in path.parent.iterdir():
+            os.chown(entry, uid, group)
+            entry.chmod(mode)
+        os.chown(path.parent, sender, gid)
+        path.parent.chmod(0o750)
+        return path
+
+    env.deliver_attempt = deliver_shared_attempt
     return env
 
 
 @root_only
 def test_shared_inbox_imports_sender_files_without_inbox_controls(shared):
     data = sample()
-    shared.deliver(data)
+    path = shared.deliver_attempt(data)
     layout = sync.receiver_layout(shared.inbox)
     assert layout.shared and layout.file_uid == shared.sender
     assert sync.import_inbox(shared.inbox, shared.db) == 1
     assert load_snapshot(shared.db)["snapshot_id"] == data["snapshot_id"]
-    assert [path.name for path in shared.inbox.iterdir()] == [
-        f"{data['snapshot_id']}.snapshot.json"
-    ]
+    # Nenhum controle do receptor na inbox; a tentativa permanece intacta.
+    assert [entry.name for entry in shared.inbox.iterdir()] == [path.parent.name]
+    assert (shared.state / "custody" / path.parent.name / "imported.json").exists()
     assert (shared.state / "receiver.status.json").exists()
 
 
@@ -488,11 +573,12 @@ def test_shared_inbox_imports_sender_files_without_inbox_controls(shared):
 def test_shared_inbox_rejects_unauthorized_file_metadata(shared, mode, owner, group):
     uid = shared.sender if owner == "sender" else os.getuid()
     gid = shared.gid if group == "shared" else shared.other_gid
-    path = shared.deliver(sample(), mode=mode, uid=uid, group=gid)
+    path = shared.deliver_attempt(sample(), mode=mode, uid=uid, group=gid)
     assert sync.import_inbox(shared.inbox, shared.db) == 0
-    assert not path.exists()
+    assert path.exists()  # A entrada SFTP nunca é movida nem apagada.
     assert load_snapshot(shared.db) is None
-    assert len(list((shared.state / ".quarantine").glob("*.invalid"))) == 1
+    names, record = custody_record(shared.state, path)
+    assert names == ["rejected.json"] and record["reason"] == "invalid_attempt"
 
 
 @root_only

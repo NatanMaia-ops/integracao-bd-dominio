@@ -6,6 +6,10 @@ from typing import Any
 from integracao_bd_dominio.database import _raise_clean_error
 from integracao_bd_dominio.extractor import extract_snapshot
 
+# Atributo e valor específicos do driver SQL Anywhere 17 (SDK, saodbc.h).
+SA_SQL_ATTR_TXN_ISOLATION = 1908
+SA_SQL_TXN_SNAPSHOT = 0x00000020
+
 
 def extract_consistently(
     connection: Any,
@@ -17,7 +21,6 @@ def extract_consistently(
     Requer uma conexão nova e confirmação externa de suporte a snapshot.
     O rollback encerra a visão de leitura; nenhum dado é modificado.
     """
-    import pyodbc
 
     def verify_isolation():
         cursor = connection.cursor()
@@ -37,7 +40,10 @@ def extract_consistently(
         try:
             connection.autocommit = False
             stage = "atributo ODBC"
-            connection.set_attr(pyodbc.SQL_ATTR_TXN_ISOLATION, 32)
+            connection.set_attr(
+                SA_SQL_ATTR_TXN_ISOLATION,
+                SA_SQL_TXN_SNAPSHOT,
+            )
             stage = "primeira conferência"
             verify_isolation()
             stage = "segunda conferência"

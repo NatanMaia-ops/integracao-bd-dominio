@@ -10,6 +10,7 @@ from integracao_bd_dominio.web import aso_status, create_app, vacation_status
 @pytest.fixture
 def client(monkeypatch):
     monkeypatch.setenv("IBD_WEB_USER", "demo_teste")
+    monkeypatch.setenv("IBD_WEB_COMPANY_AUTHORIZATION", '{"demo_teste":[1,2]}')
     monkeypatch.setenv("IBD_WEB_PASSWORD", "senha_sintetica_forte")
     monkeypatch.setenv(
         "IBD_WEB_SESSION_SECRET", "chave_sintetica_de_teste_com_mais_de_32_caracteres"
@@ -83,7 +84,7 @@ def test_invalid_password_does_not_authenticate(client):
 def test_dashboard_and_filters(client):
     sign_in(client)
     dashboard = client.get("/")
-    assert "Dados fictícios" in dashboard.text
+    assert "DEMONSTRAÇÃO - DADOS FICTÍCIOS" in dashboard.text
     assert "ASOs vencidos" in dashboard.text
     assert (
         client.get("/vacations?company=1&status=pr%C3%B3ximas%20do%20prazo").text.count(
@@ -96,13 +97,17 @@ def test_dashboard_and_filters(client):
         "Pessoa Fictícia C"
         in client.get("/asos?company=1&type=Tipo%20fict%C3%ADcio%20Y").text
     )
-    assert "Pessoa Fictícia D" not in client.get("/asos?status=vencido").text
+    # ASO exige empresa selecionada; sem ela a listagem é vazia por contrato.
+    # Na empresa 2 não há ASO elegível: B tem situação desconhecida e D, desligado.
+    assert "Pessoa Fictícia D" not in client.get("/asos?company=2&status=vencido").text
     assert (
-        "Informação ausente"
-        in client.get("/asos?status=informa%C3%A7%C3%A3o%20ausente").text
+        "Nenhum ASO encontrado"
+        in client.get("/asos?company=2&status=informa%C3%A7%C3%A3o%20ausente").text
     )
+    assert "Pessoa Fictícia A" in client.get("/asos?company=1").text
     assert (
-        "Pessoa Fictícia A" not in client.get("/asos?expiration_from=2099-01-01").text
+        "Pessoa Fictícia A"
+        not in client.get("/asos?company=1&expiration_from=2099-01-01").text
     )
 
 
@@ -132,11 +137,11 @@ def test_alert_boundaries_and_unknown_status():
             },
             today,
         )
-        == "situação funcional desconhecida"
+        == "vencido"
     )
     assert (
         aso_status({"expiration": None, "functional_status": "ativo"}, today)
-        == "informação ausente"
+        == "Sem data — revisar"
     )
 
 
@@ -155,12 +160,13 @@ def test_visual_shell_navigation_and_filter_links(client):
     assert 'aria-label="Navegação principal"' in dashboard
     assert 'aria-label="Navegação móvel"' in dashboard
     assert 'aria-current="page"' in dashboard
-    assert "Última sincronização" in dashboard
+    assert "Última importação local" in dashboard
     vacations = client.get("/vacations?company=1&status=no+prazo").text
     assert "Exportar PDF" in vacations
     assert "/vacations.pdf?company=1&amp;status=no+prazo" in vacations
     assert 'name="company"' in vacations and 'name="status"' in vacations
     asos = client.get("/asos?company=1&type=Tipo+fict%C3%ADcio+X").text
-    assert "/asos.pdf?company=1&amp;type=Tipo+fict%C3%ADcio+X" in asos
+    assert "/asos.pdf?company=1&amp;type_key=" in asos
+    assert "&amp;type=" not in asos
     assert 'name="expiration_from"' in asos and 'name="expiration_to"' in asos
-    assert "status-badge" in client.get("/asos").text
+    assert "status-badge" in client.get("/asos?company=1").text

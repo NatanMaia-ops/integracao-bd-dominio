@@ -8,7 +8,7 @@ from unittest.mock import MagicMock
 import pytest
 from fastapi.testclient import TestClient
 
-from integracao_bd_dominio import extractor, sender
+from integracao_bd_dominio import extractor, sender, sync
 from integracao_bd_dominio.config import DatabaseConfig, RemoteDatabaseConfig
 from integracao_bd_dominio.database import open_connection
 from integracao_bd_dominio.snapshots import (
@@ -71,7 +71,7 @@ def simulated(monkeypatch):
     monkeypatch.setattr(
         extractor,
         "_count",
-        lambda _, table: dict(
+        lambda _, table, company: dict(
             zip(
                 (
                     "geempre",
@@ -117,6 +117,7 @@ def offline_sender(simulated, tmp_path, monkeypatch):
         key_file=tmp_path / "unused-key",
         known_hosts=tmp_path / "unused-known-hosts",
         remote_directory="/synthetic/inbox",
+        approved_companies=(1,),
     )
     connection = simulated[0]
     connection.cursor.return_value.fetchone.return_value = ("snapshot",)
@@ -124,7 +125,7 @@ def offline_sender(simulated, tmp_path, monkeypatch):
 
 
 def test_extract_valid_dates_nulls_codes_and_identity(simulated):
-    data = extractor.extract_snapshot(simulated[0])
+    data = extractor.extract_snapshot(simulated[0], approved_companies=(1,))
     assert validate_snapshot(data) is data
     assert data["version"] == 1
     assert data["employees"][0]["situacao_funcional"] == "desconhecida"
@@ -148,23 +149,24 @@ def test_extractor_rejects_entity_above_limit(simulated, monkeypatch):
     monkeypatch.setenv("IBD_MAX_EMPLOYEES", "1")
     simulated[2].append({**simulated[2][0], "i_empregados": 3})
     with pytest.raises(ValueError, match="Limite de registros"):
-        extractor.extract_snapshot(simulated[0])
+        extractor.extract_snapshot(simulated[0], approved_companies=(1,))
 
 
 def test_employee_classification_requires_validated_adapter(simulated):
-    default = extractor.extract_snapshot(simulated[0])
+    default = extractor.extract_snapshot(simulated[0], approved_companies=(1,))
     assert default["employees"][0]["situacao_funcional"] == "desconhecida"
     classified = extractor.extract_snapshot(
-        simulated[0], classify_employee=lambda row: "afastado"
+        simulated[0], classify_employee=lambda row: "afastado", approved_companies=(1,)
     )
     assert classified["employees"][0]["situacao_funcional"] == "afastado"
     with pytest.raises(ValueError, match="Classificação funcional"):
         extractor.extract_snapshot(
-            simulated[0], classify_employee=lambda row: "CODIGO_DOMINIO_SEM_MAPA"
+            simulated[0], classify_employee=lambda row: "CODIGO_DOMINIO_SEM_MAPA", approved_companies=(1,)
         )
     with pytest.raises(RuntimeError, match="adaptador"):
         extractor.extract_snapshot(
             simulated[0],
+            approved_companies=(1,),
             classify_employee=lambda row: (_ for _ in ()).throw(
                 RuntimeError("adaptador")
             ),
@@ -181,30 +183,28 @@ def test_query_failure_or_incomplete_result_never_writes(
         MagicMock(side_effect=RuntimeError("erro sintético")),
     )
     with pytest.raises(RuntimeError):
-        extractor.extract_snapshot(connection)
+        extractor.extract_snapshot(connection, approved_companies=(1,))
     assert list(tmp_path.iterdir()) == []
     monkeypatch.setattr(
         extractor, "list_occupational_certificates", lambda *args, **kwargs: []
     )
     with pytest.raises(ValueError, match="incompleta"):
-        extractor.extract_snapshot(connection)
+        extractor.extract_snapshot(connection, approved_companies=(1,))
     vacations.append(vacations[0].copy())
     with pytest.raises(ValueError, match="incompleta|duplicada"):
-        extractor.extract_snapshot(connection)
+        extractor.extract_snapshot(connection, approved_companies=(1,))
 
 
 def test_empty_query_is_valid_when_all_source_counts_are_zero(simulated):
     _, companies, employees, vacations, certificates = simulated
     for rows in (companies, employees, vacations, certificates):
         rows.clear()
-    assert all(
-        not extractor.extract_snapshot(simulated[0])[name]
-        for name in ("companies", "employees", "vacations", "certificates")
-    )
+    with pytest.raises(ValueError, match="Empresa aprovada ausente"):
+        extractor.extract_snapshot(simulated[0], approved_companies=(1,))
 
 
 def test_atomic_write_and_no_log_leak(simulated, tmp_path, caplog, monkeypatch):
-    data = extractor.extract_snapshot(simulated[0])
+    data = extractor.extract_snapshot(simulated[0], approved_companies=(1,))
     caplog.set_level(logging.DEBUG)
     path = extractor.write_snapshot(data, tmp_path)
     assert json.loads(path.read_text(encoding="utf-8")) == data
@@ -246,6 +246,7 @@ def test_end_to_end_simulated_queries_to_panel(
         "IBD_WEB_USER": "test",
         "IBD_WEB_PASSWORD": "synthetic_secret",
         "IBD_WEB_SESSION_SECRET": "synthetic_session_secret_longer_than_32",
+        "IBD_WEB_COMPANY_AUTHORIZATION": '{"test":[1]}',
     }.items():
         monkeypatch.setenv(name, value)
     app = create_app()
@@ -265,11 +266,14 @@ def test_end_to_end_simulated_queries_to_panel(
         == 303
     )
     assert client.get("/").status_code == 200
-    for route in ("/vacations", "/asos"):
-        response = client.get(route)
-        assert response.status_code == 200
-        assert "Pessoa Sintética" in response.text
-        assert imported["imported_at"] in response.text
+    vacations = client.get("/vacations?company=1")
+    asos = client.get("/asos?company=1")
+    assert vacations.status_code == asos.status_code == 200
+    assert "Pessoa Sintética" in vacations.text
+    assert "Pessoa Sintética" not in asos.text
+    assert "Classificação funcional pendente" in asos.text
+    assert imported["imported_at"] in vacations.text
+    assert imported["imported_at"] in asos.text
 
 
 @pytest.mark.parametrize(
@@ -290,9 +294,12 @@ def test_failed_pipeline_preserves_published_snapshot_and_sqlite(
 ):
     settings, connector, transport = offline_sender
     connection, _, employees, vacations, _ = simulated
-    previous = extractor.extract_snapshot(connection)
+    previous = extractor.extract_snapshot(connection, approved_companies=(1,))
     published = extractor.write_snapshot(previous, settings.output_directory)
     published_bytes = published.read_bytes()
+    # O sender atual recusa snapshots órfãos até reconciliação. Este status
+    # representa uma tentativa anterior falha sem publicação remota confirmada.
+    sync._status(settings.output_directory, "sender", "failed")
     db = tmp_path / "panel.sqlite3"
     import_snapshot(db, previous)
     stored = load_snapshot(db)
@@ -318,7 +325,7 @@ def test_failed_pipeline_preserves_published_snapshot_and_sqlite(
     elif failure == "duplicate":
         vacations.append(vacations[0].copy())
     elif failure == "contract":
-        monkeypatch.setattr(extractor, "VERSION", 2)
+        monkeypatch.setattr(extractor, "validate_snapshot", MagicMock(side_effect=ValueError("contrato inválido")))
     elif failure == "reference":
         vacations[0]["i_empregados"] = 999
 
@@ -346,9 +353,10 @@ def test_atomic_publication_failure_never_sends_or_replaces_previous(
     simulated, offline_sender, monkeypatch
 ):
     settings, connector, transport = offline_sender
-    previous = extractor.extract_snapshot(simulated[0])
+    previous = extractor.extract_snapshot(simulated[0], approved_companies=(1,))
     published = extractor.write_snapshot(previous, settings.output_directory)
     published_bytes = published.read_bytes()
+    sync._status(settings.output_directory, "sender", "failed")
     replace = extractor.os.replace
 
     def fail_snapshot_replace(source, target):
@@ -371,14 +379,14 @@ def test_atomic_publication_failure_never_sends_or_replaces_previous(
 
 def test_reject_old_and_unexpected_empty_replacement(simulated, tmp_path):
     db = tmp_path / "panel.sqlite3"
-    current = extractor.extract_snapshot(simulated[0])
+    current = extractor.extract_snapshot(simulated[0], approved_companies=(1,))
     import_snapshot(db, current)
-    old = extractor.extract_snapshot(simulated[0])
+    old = extractor.extract_snapshot(simulated[0], approved_companies=(1,))
     old["generated_at"] = (datetime.now(UTC) - timedelta(days=1)).isoformat()
     with pytest.raises(ValueError, match="antigo"):
         import_snapshot(db, old)
     assert load_snapshot(db)["snapshot_id"] == current["snapshot_id"]
-    empty = extractor.extract_snapshot(simulated[0])
+    empty = extractor.extract_snapshot(simulated[0], approved_companies=(1,))
     empty["generated_at"] = (
         datetime.fromisoformat(current["generated_at"]) + timedelta(seconds=1)
     ).isoformat()
@@ -402,7 +410,7 @@ def test_reject_old_and_unexpected_empty_replacement(simulated, tmp_path):
 
 def test_reused_id_with_changed_content_is_rejected(simulated, tmp_path):
     db = tmp_path / "panel.sqlite3"
-    original = extractor.extract_snapshot(simulated[0])
+    original = extractor.extract_snapshot(simulated[0], approved_companies=(1,))
     import_snapshot(db, original)
     changed = {
         **original,
