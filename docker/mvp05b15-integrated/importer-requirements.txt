@@ -1,0 +1,1 @@
+/opt/artifacts/integracao_bd_dominio-0.1.0-py3-none-any.whl --hash=sha256:e870db5c030073436a67fab5b649e9a8a39a3f28600d5571f70bb1ca6c4c71ed

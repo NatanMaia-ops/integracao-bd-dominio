@@ -190,3 +190,176 @@ regra diária. Mantenha o relógio do sistema intacto.
   limpeza às VMs e aos diretórios descartáveis criados para esta rodada.
 - As validações A5–A7 são offline. A interoperabilidade SFTP, os agendamentos
   e a operação com dados reais permanecem pendentes.
+
+## Variante local Windows 11 + WSL2/Ubuntu — planejamento, não provisionada
+
+Esta variante é uma alternativa documental ao uso das duas VMs descartáveis.
+Ela não substitui a receita de VMs acima, não reutiliza o laboratório
+Host-Only A→B congelado e não está autorizada para provisionamento, conexão ou
+ensaio. Nenhum dos caminhos abaixo foi criado ou inspecionado nesta etapa.
+
+### Fluxo e componentes
+
+Fluxo pretendido: **Windows → executor sintético → SFTP local → WSL2/Ubuntu →
+inbox exclusiva → importador v2 → SQLite sintético → painel**.
+
+| Componente | Situação documental | Limite desta variante |
+|---|---|---|
+| Executor e fixture sintética | Código de laboratório existente no checkout | O sender permite selecionar explicitamente `192.168.253.20` ou `127.0.0.1`; ambos mantêm porta 2222, usuário `ibd-sftp-lab` e `/inbox`. A entrada localhost é somente capacidade de código: encaminhamento e isolamento WSL ainda não foram comprovados e isso não autoriza conexão; não há overrides nem fallback.
+| Transporte e publicação `.part` → rename | Implementados no transporte de laboratório | Autenticação, host key, extensão de rename e modo recebido precisam ser comprovados contra a instância WSL específica. |
+| Ubuntu/WSL2 e servidor SFTP | Não verificados nem provisionados para esta rodada | Distribuição, modo de rede, serviço, listener e identidade do servidor são PENDENTES. |
+| Inbox, controle/histórico v2 e SQLite | Requisitos do receptor documentados; estado exclusivo desta rodada não existe ou não foi verificado | Devem ser novos, separados dos laboratórios históricos e provisionados apenas após autorização própria. |
+| Importador e painel | CLI do importador e painel existentes no projeto | Dependências, identidades, leitura do SQLite e execução local nesta distribuição ainda precisam de pré-verificação. |
+
+WSL2 não equivale automaticamente a uma VM sem gateway, NAT ou rota externa.
+O modo de rede e as versões podem permitir comunicação entre Windows e Linux,
+e também caminhos para outras redes; a conectividade efetiva deve ser observada
+antes de qualquer serviço ser iniciado. Não presumir loopback compartilhado,
+endereço estável, isolamento por firewall ou ausência de listeners externos.
+O serviço SFTP futuro deve aceitar conexões somente pela interface/endereço
+local aprovados para a demonstração. A interface, o vínculo do listener, as
+rotas e as regras efetivas de firewall precisam demonstrar que não há exposição
+à LAN, Internet ou redes do cliente. Se isso não puder ser provado, interromper.
+
+### Garantias comparadas com a variante de VMs
+
+| Estado | Controles e limites |
+|---|---|
+| **Mantidos como requisitos** | Fixture exclusivamente sintética; contrato JSON v1; UUID/SHA-256 antes do envio; uma tentativa sem retry automático; publicação temporária seguida de rename; verificação estrita de host key; separação SFTP/importador/painel; inbox e controle v2 separados, controle privado; validação do arquivo recebido e do SQLite; reconciliação humana antes de qualquer repetição. Esses são requisitos do roteiro/código, não resultados desta rodada. |
+| **Reduzidos em relação a duas VMs isoladas** | Fronteira de isolamento: Windows e WSL2 compartilham o mesmo computador e podem ter caminhos de integração. O host Windows/admin pode acessar o ambiente WSL; uma falha do host pode afetar ambos. A topologia de rede WSL pode incluir NAT, gateway ou alcance externo. Portanto, a separação física entre remetente e receptor e o isolamento sem gateway da variante original não são herdados. |
+| **Ainda não demonstrados** | Modo e topologia de rede; alcance exclusivo do destino compilado pelo executor; ausência de listener externo; identidades e grupos efetivos; ACL NTFS e permissões POSIX nos ancestrais; filesystem Linux e modo recebido 0640; host key/binários aprovados; extensão de rename; integridade/exclusividade do novo par v2; ausência de concorrência; fluxo completo até painel. |
+
+O PASS histórico do laboratório A→B demonstra somente aquela configuração e
+identidades. Ele não comprova a topologia WSL, ACLs deste host, host key do WSL,
+permissões DrvFs/Linux nem os caminhos propostos aqui; esse laboratório
+permanece congelado e fora do escopo de inspeção e uso.
+
+### Identidades, arquivos e permissões
+
+Manter identidades distintas para: (1) usuário SFTP, que grava apenas no inbox;
+(2) usuário importador, que lê o inbox e escreve controle, quarentena e SQLite;
+e (3) usuário do painel, que tem leitura do SQLite sem escrita no inbox ou no
+controle. Reutilizar a matriz e as guardas de `Permissões da recepção SFTP` em
+[operação diária](operacao-diaria.md): importador UID 10002, SFTP UID 10003,
+painel UID 10001; inbox com proprietário/grupo e modo aprovados pelo receptor
+(3770 ou 3730 conforme a política validada), arquivos recebidos 0640, controle
+privado 0700 e SQLite 0600, ou 0640 apenas sob a política de grupo de leitura
+já documentada. Esses números são requisitos-alvo existentes, não evidência de
+que as contas/grupos existam no WSL. O UID SFTP deve diferir do importador; o
+GID compartilhado precisa ser válido, distinto do GID primário do importador e
+do GID de leitura SQLite, com associação mínima necessária. O controle v2 fica
+fora do inbox, inacessível à conta SFTP e no mesmo sistema de arquivos do inbox,
+conforme a validação do receptor. O SQLite fica em caminho separado do inbox e
+do controle; o painel recebe somente leitura e travessia dos ancestrais.
+
+Manter a origem, chave/known_hosts e evidências do executor em diretório NTFS
+privado, com ACLs efetivas conferidas em todos os ancestrais. Manter inbox,
+controle, histórico e SQLite no filesystem Linux da distribuição, não em
+`/mnt/c`/DrvFs: a tradução de proprietário, grupo, modos POSIX e ACLs entre
+NTFS e Linux pode depender das opções de montagem e não deve ser tratada como
+equivalência comprovada. Também verificar acesso cruzado Windows↔WSL, links,
+hard links, pontos de montagem e ancestrais. ACL NTFS e permissões POSIX são
+controles distintos; uma não substitui a auditoria da outra. Não criar nem
+alterar contas, grupos ou permissões nesta etapa.
+
+### Identificadores e caminhos propostos (não criados)
+
+Substituir `<run-id>` por um identificador novo e exclusivo somente após
+aprovação do provisionamento. Não apontar nenhum caminho ao laboratório A→B,
+`a34-p1`, D39-A, D46, AUD-09 ou outros estados existentes.
+
+| Recurso | Caminho proposto | Separação exigida |
+|---|---|---|
+| Origem sintética Windows | `C:\IBD-Lab\mvp-05b-wsl2\<run-id>\source` | Dados exclusivamente fictícios; fora do checkout e dos estados históricos. |
+| Evidências do executor Windows | `C:\IBD-Lab\mvp-05b-wsl2\<run-id>\evidence` | ACL privada; UUID, `generated_at`, destino e SHA-256 antes de tentativa. |
+| Inbox SFTP Linux | `/srv/ibd-mvp05b/<run-id>/inbox` | Único destino gravável pela conta SFTP; inbox vazio no início. |
+| Controle e histórico v2 | `/srv/ibd-mvp05b/<run-id>/control` | Diretório privado do importador, fora do inbox, no mesmo filesystem Linux que o inbox; par `incidents.sqlite3`/`incidents.initialized` íntegro e exclusivo. |
+| SQLite do painel | `/var/lib/ibd-mvp05b/<run-id>/panel/painel.sqlite3` | Separado do inbox e controle; gravação pelo importador, leitura pelo painel conforme GID aprovado. |
+| Logs/evidências Linux | `/var/lib/ibd-mvp05b/<run-id>/evidence` | Acesso restrito; não incluir conteúdo do snapshot, credenciais ou chaves. |
+
+Os caminhos são apenas uma proposta de separação. A viabilidade de ancestrais,
+montagens, espaço, propriedade e mesmo filesystem para inbox/controle precisa
+ser verificada pelo operador antes da autorização. Não criar arquivos de
+marcador artificialmente: inicialização do histórico só pode seguir o comando
+oficial para estado novo e vazio, após reconciliação de vestígios.
+
+### Checklist somente leitura antes de pedir provisionamento
+
+Registrar cada item como **PASS**, **FAIL** ou **PENDENTE**, com evidência,
+data e responsável. Não inferir PASS de configuração desejada ou de evidência
+do laboratório A→B.
+
+1. **WSL:** saída de `wsl --status` e `wsl --list --verbose`; distribuição e
+   versão exatas; modo de rede realmente ativo e configuração efetiva. Não
+   alterar `.wslconfig` nem atualizar a distribuição nesta fase.
+2. **Rede e exposição:** inventário de `ip -br addr`, `ip route`, `ip -6 route`,
+   `ss -lntup` e encaminhamento IPv4/IPv6; listeners e firewall Windows/Linux.
+   Confirmar os caminhos possíveis entre host, WSL e redes externas, sem abrir
+   sockets nem testar conexão. Qualquer rota/listener não explicado é bloqueio.
+3. **Identidades:** `whoami`/`id`, UID/GID e grupos Linux; identidade Windows
+   efetiva do executor; contas SFTP/importador/painel existentes ou pendentes.
+   Confirmar separação e não reutilização de identidades históricas.
+4. **Armazenamento e permissões:** `findmnt`, `stat`, `namei -l` e, quando
+   disponível, `getfacl` nos caminhos propostos e ancestrais; no Windows,
+   `Get-Acl` nos diretórios de origem/evidências e ancestrais. Confirmar
+   filesystem Linux para inbox/controle/SQLite, travessia mínima, donos, grupos,
+   modos, ACLs e ausência de links ou montagens inesperadas. Como os diretórios
+   novos não existem, este item permanece PENDENTE até uma etapa autorizada.
+5. **Serviços:** identificar somente por leitura a disponibilidade/configuração
+   do OpenSSH Server, importador e painel. Registrar se existem e se estão
+   ativos; não iniciá-los. Qualquer instalação ou alteração global requer outra
+   autorização.
+6. **Identidade SFTP:** referência confiável da host key obtida pelo console
+   local da distribuição; `known_hosts` dedicado com host/porta exatos; hashes
+   aprovados de `ssh.exe`/`sftp.exe` e identidade do executor. Os hashes
+   históricos de outro host/imagem não aprovam automaticamente os binários
+   deste Windows nem a host key WSL. Não usar `ssh-keyscan` como confiança.
+7. **Importador v2:** confirmar por procedimento somente leitura que o novo
+   inbox está vazio e sem `.part`, que controle e SQLite não têm estado
+   anterior, que não há auxiliares/journals incompatíveis, que par v2 é íntegro,
+   compatível e único, e que nenhum importador/manutenção concorrente atua.
+   Se ainda não provisionado, marcar PENDENTE; não abrir SQLite histórico.
+8. **Exclusividade e evidências:** comprovar inexistência de processos/serviços
+   concorrentes e de outra rodada usando os mesmos caminhos. Definir preservação
+   de UUID, `generated_at`, SHA-256, resultado de publicação, modo recebido,
+   UUID importado e integridade SQLite sem guardar dados pessoais.
+
+Se um comando exigir elevação, credencial, mudança de configuração ou acesso a
+outro ambiente, o operador deve interromper e solicitar autorização específica;
+não contornar permissões nem registrar segredos.
+
+### Portões de aceite e recuperação
+
+- **GO para provisionamento local:** todos os itens de rede/exposição, identidade,
+  filesystem, ACL/ancestrais e separação de estados têm evidência PASS; caminhos
+  exclusivos foram reservados; autorizações de provisionamento Windows/Linux
+  estão explícitas. PENDENTE em qualquer controle crítico significa NO-GO.
+- **GO para conexão SFTP sintética:** provisionamento revisado; destino fixo do
+  executor demonstravelmente alcança apenas o listener local aprovado (ou uma
+  mudança de destino passou por revisão e autorização própria); host key e
+  binários correspondem a referências aprovadas; listener não é acessível por
+  redes externas; pré-condições do inbox e ACLs estão PASS. Uma conexão exige
+  autorização separada.
+- **GO para importação sintética:** uma publicação única foi reconciliada por
+  UUID/SHA-256; arquivo final é regular, link único, modo/grupo esperados e sem
+  `.part`; identidade e exclusividade do importador, controle v2 e SQLite foram
+  verificados. Importar requer autorização separada e não admite retry
+  automático.
+- **PASS do ensaio integrado:** painel apresenta a carga sintética esperada após
+  importação; UUID e SHA-256 coincidem entre emissor e inbox; SQLite passa
+  integridade e contém o UUID aplicado; idempotência, falhas e recuperação
+  seguem o roteiro sem repetição cega. Este resultado comprova apenas esta
+  rodada local sintética.
+
+Em interrupção ou resultado incerto, suspender novas tentativas, preservar
+tentativa/evidências, `.part`, arquivo final, inbox, controle, histórico e SQLite;
+reconciliar UUID/SHA-256 e estado do importador com revisão humana antes de
+qualquer escrita subsequente. Não apagar/recriar o estado, não restaurar sobre
+arquivo em uso e não repetir automaticamente. O histórico Host-Only A→B
+congelado não é alvo de inspeção, limpeza, cópia ou recuperação nesta variante.
+
+Mesmo com PASS local, ficam pendentes para produção a topologia e governança
+final, contas/privilégios reais, custódia/rotação de credenciais, driver e
+SQL Anywhere nativos, decisões funcionais, retenção/backup/monitoramento,
+disponibilidade e recuperação operacional. WSL2 local não homologa essas
+condições nem substitui uma arquitetura de implantação aprovada.

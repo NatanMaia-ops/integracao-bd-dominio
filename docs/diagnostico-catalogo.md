@@ -148,7 +148,7 @@ do código. Os testes com conexão injetada não demonstram essa eficácia real.
 | Timeout de login | `connect(timeout=5)` explícito | Não especificado | Não especificado |
 | Timeout pós-abertura | `SQL_ATTR_QUERY_TIMEOUT=15` por cursor, com leitura de confirmação | Não configurado | Não configurado |
 | Autocommit | `False` explícito em connect | Default pyodbc (`False`) | Default; etapa SNAPSHOT também define `False` |
-| Isolamento ODBC | Não solicita SNAPSHOT nem outro nível | Não altera no ensaio de consultas | `set_attr(SQL_ATTR_TXN_ISOLATION, 32)` na etapa SNAPSHOT |
+| Isolamento ODBC | Não solicita SNAPSHOT nem outro nível | Não altera no ensaio de consultas | O roteiro atual usa `set_attr(SA_SQL_ATTR_TXN_ISOLATION, SA_SQL_TXN_SNAPSHOT)` (1908, 32), conforme `saodbc.h` do SDK SQL Anywhere 17 |
 | Ordem | Abrir, preparar API, criar cursor e aplicar limite, conferir identidade/arquivo; probe ou catálogo autorizado | Abrir e executar SELECTs | Abrir; ler disponibilidade ou configurar SNAPSHOT e ler propriedades |
 
 O catálogo não usa `Links=ShMem` literalmente: usa `LINKS=SharedMemory`, forma
