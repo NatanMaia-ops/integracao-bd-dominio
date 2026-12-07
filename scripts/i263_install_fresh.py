@@ -143,6 +143,8 @@ def gate(docker,root,lab_id,extractor,create_tls,proxy_image):
         create_evidence_dir(evidence)
         probe_evidence(docker,evidence)
         tls=runtime/"tls"; tls.mkdir(mode=0o700); create_tls(tls)
+        os.chmod(tls/"cert.pem", 0o644)
+        os.chmod(tls/"key.pem", 0o600)
         network_id=docker.run("network","create","--internal","--driver","bridge",
                    "--label","ibd.environment=synthetic","--label","ibd.installation="+project,network).strip()
         ni=json.loads(docker.run("network","inspect",network))

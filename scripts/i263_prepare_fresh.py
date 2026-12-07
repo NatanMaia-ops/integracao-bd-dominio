@@ -512,6 +512,9 @@ def prepare(docker, root, lab_id=None, *, apply=False, confirm_custody=False,
     session = runtime / "session_secret"
     # Host-side session key created at 0600 on POSIX; Windows ACL custody is validated separately.
     write_new(session, secrets.token_urlsafe(48))
+    if hasattr(os, 'geteuid') and os.geteuid() == 0:
+        os.chown(session, 0, 10001)
+        os.chmod(session, 0o640)
     env = runtime / "compose.env"
     values = (
         compose_values(project, names, session, image=eff_image,

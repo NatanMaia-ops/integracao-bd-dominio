@@ -17,6 +17,13 @@ import i263_start_fresh as g
 LAB="20261205-r05"
 PROJECT,PREFIX,NAMES=m.lab_names(LAB)
 
+
+
+def fake_create_tls(directory):
+    for name in ("cert.pem", "key.pem", "nginx.conf"):
+        (directory / name).write_bytes(b"synthetic-test-fixture")
+    assert directory.is_dir()
+
 class InstallationTests(unittest.TestCase):
     def setUp(self):
         tmp=tempfile.TemporaryDirectory()
@@ -101,9 +108,9 @@ class InstallationTests(unittest.TestCase):
              patch.object(m,"evidence_check",side_effect=ValueError("PDF_UNAUTHORIZED") if fail_pdf else None):
             if fail_import or fail_pdf or fail_shutdown:
                 with self.assertRaises(ValueError):
-                    m.gate(d,self.root,LAB,lambda _:"",lambda _:None,"sha256:"+"a"*64)
+                    m.gate(d,self.root,LAB,lambda _:"",fake_create_tls,"sha256:"+"a"*64)
             else:
-                self.assertEqual(m.gate(d,self.root,LAB,lambda _:"",lambda _:None,"sha256:"+"a"*64),0)
+                self.assertEqual(m.gate(d,self.root,LAB,lambda _:"",fake_create_tls,"sha256:"+"a"*64),0)
         return calls
     def test_success_order(self):
         calls=self.scenario()
