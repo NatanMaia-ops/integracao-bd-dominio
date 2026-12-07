@@ -19,7 +19,12 @@ venv/
 # Configurações locais e credenciais
 .env
 .env.*
+*.env
 !.env.example
+!/deploy/i25/.env.example
+session_secret
+session-secret
+client-key
 *.pem
 *.key
 *.p12
@@ -31,6 +36,7 @@ id_rsa
 id_ecdsa
 id_ed25519
 known_hosts
+/sadiags.xml
 
 # Bancos de dados e backups
 *.db
@@ -55,6 +61,24 @@ known_hosts
 *.invalid
 *.part
 
+# Artefatos locais, wheelhouses, pacotes de transferencia e residuos operacionais
+/artifacts/
+/wheelhouse-*/
+*.tar
+*.whl
+/i263-*.zip
+/i263-r1-1-preparacao-r04/
+/I263-*.sha256
+/I263-*.txt
+/I263-*-README.md
+/LEIA-ME-I263-*.md
+/ibd-codex-skills-mvp/
+/pytest-*-local/
+/pytest-f01-*/
+/IBD-write-probe-*/
+/wq
+
 # Arquivos temporários
 *.tmp
 *.swp
+
