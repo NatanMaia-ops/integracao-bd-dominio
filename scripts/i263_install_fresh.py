@@ -103,6 +103,11 @@ def evidence_check(evidence,extractor):
                 validate_text(extractor(path),company)
                 print(name.upper()+"_TEXT_SCOPE=PASS")
 
+def create_evidence_dir(evidence):
+    evidence.mkdir(mode=0o700)
+    if hasattr(os, 'geteuid') and os.geteuid() == 0:
+        os.chown(evidence, 10001, 10001)
+
 def probe_evidence(docker,evidence):
     code=("from pathlib import Path; import os; p=Path('/evidence'); "
           "assert p.is_mount() and not any(p.iterdir()), 'MOUNT_OR_EMPTY'; "
@@ -135,7 +140,7 @@ def gate(docker,root,lab_id,extractor,create_tls,proxy_image):
     attempted=[]; proxy_id=None; network_id=None
     completed=False; cleanup=True
     try:
-        evidence.mkdir(mode=0o700)
+        create_evidence_dir(evidence)
         probe_evidence(docker,evidence)
         tls=runtime/"tls"; tls.mkdir(mode=0o700); create_tls(tls)
         network_id=docker.run("network","create","--internal","--driver","bridge",
