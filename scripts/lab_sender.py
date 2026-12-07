@@ -21,13 +21,17 @@ from integracao_bd_dominio.snapshots import (
 )
 from integracao_bd_dominio.sync import (
     SFTPTransport,
+    _local_pair,
     _sender_status,
     _status,
     run_daily_sender,
 )
 
-# IP literal da VM em rede sem rota para produção. Não resolve nomes.
-LAB_DESTINATIONS = {"192.168.253.20": (2222, "ibd-sftp-lab", "/inbox")}
+# Endpoints literais allowlisted; não resolve nomes nem altera o destino.
+LAB_DESTINATIONS = {
+    "192.168.253.20": (2222, "ibd-sftp-lab", "/inbox"),
+    "127.0.0.1": (2222, "ibd-sftp-lab", "/inbox"),
+}
 _PROJECT = Path(__file__).resolve().parents[1]
 _REPARSE = stat.FILE_ATTRIBUTE_REPARSE_POINT
 _WINDOWS_SERVICING_SIDS = {
@@ -735,6 +739,7 @@ class _LabTransport:
         with tempfile.TemporaryDirectory(prefix=".upload-", dir=path.parent) as work:
             staged = Path(work) / path.name
             staged.write_bytes(payload)
+            _local_pair(staged, snapshot_id, create=True)
             if os.name != "nt":
                 staged.chmod(0o400)
             with _protect_upload(staged):

@@ -1,0 +1,108 @@
+"""Transporte v3 offline, usando o protocolo de tentativas existente."""
+import json
+from dataclasses import replace
+from datetime import date
+from uuid import uuid4
+
+import pytest
+
+from integracao_bd_dominio import sync
+from integracao_bd_dominio.snapshots import load_snapshot
+from test_attempt_delivery import receiver, FilesystemSftp
+from test_snapshot_v3_contract import v3
+from test_extractor import simulated, offline_sender
+
+
+@pytest.mark.parametrize('enabled', [False, True])
+def test_v3_receiver_requires_opt_in_and_imports(receiver, monkeypatch, enabled):
+    inbox, db = receiver
+    value = v3.__wrapped__()
+    folder = inbox / ('attempt-' + uuid4().hex)
+    folder.mkdir()
+    payload = json.dumps(value).encode()
+    path = folder / (value['snapshot_id'] + '.snapshot.json')
+    path.write_bytes(payload)
+    manifest = json.dumps(sync._manifest(payload, value, path.name)).encode()
+    sync._manifest_path(path).write_bytes(manifest)
+    (folder / 'ready').write_bytes(manifest)
+    monkeypatch.setenv('IBD_ALLOW_SNAPSHOT_V3', 'yes' if enabled else 'no')
+    assert sync.import_inbox(inbox, db) == int(enabled)
+    result = load_snapshot(db, allow_v3=True)
+    assert (result['fonte_aso'] == value['fonte_aso']) if enabled else result is None
+
+
+def test_v3_simulated_sender_and_receiver(receiver, tmp_path, monkeypatch):
+    from integracao_bd_dominio.extractor import write_snapshot
+    inbox, db = receiver
+    value = v3.__wrapped__()
+    out = tmp_path / 'out'; out.mkdir()
+    with pytest.raises(ValueError):
+        write_snapshot(value, out)
+    path = write_snapshot(value, out, allow_v3=True)
+    with pytest.raises(ValueError):
+        sync._local_pair(path, value['snapshot_id'], create=True)
+    sync._local_pair(path, value['snapshot_id'], create=True, allow_v3=True)
+    key, known = tmp_path / 'key', tmp_path / 'known'
+    key.touch(); known.touch()
+    options = dict(host='lab.example', user='ibd', port=22, key_file=key, known_hosts=known, remote_directory='/inbox')
+    monkeypatch.setattr(sync, '_require_sftp_custody', lambda: None)
+    simulated = FilesystemSftp(inbox)
+    monkeypatch.setattr(sync.subprocess, 'run', simulated)
+    with pytest.raises(ValueError):
+        sync.SFTPTransport(**options).send(path, value['snapshot_id'])
+    transport = sync.SFTPTransport(**options, allow_v3=True)
+    transport.send(path, value['snapshot_id'])
+    monkeypatch.setenv('IBD_ALLOW_SNAPSHOT_V3', 'yes')
+    assert sync.import_inbox(inbox, db) == 1
+    assert load_snapshot(db, allow_v3=True)['certificates'] == value['certificates']
+    transport.send(path, value['snapshot_id'])
+    assert sync.import_inbox(inbox, db) == 0
+
+
+def test_operational_sender_v3_to_receiver_and_app(receiver, tmp_path, monkeypatch, offline_sender):
+    from integracao_bd_dominio import sender
+    from integracao_bd_dominio.stored_data import StoredSource
+    from test_functional_consistency import client_for, sign_in
+    inbox, db = receiver
+    settings, connector, _ = offline_sender
+    settings = replace(settings, snapshot_version=3, v3_operation_verified=True,
+                       fonte_aso='monitoramento_saude', approved_companies=(1, 2))
+    value = v3.__wrapped__()
+    key, known = tmp_path / 'key', tmp_path / 'known'
+    key.touch(); known.touch()
+    transport = sync.SFTPTransport(host='lab.example', user='ibd', port=22, key_file=key,
+        known_hosts=known, remote_directory='/inbox', allow_v3=True)
+    monkeypatch.setattr(sync, '_require_sftp_custody', lambda: None)
+    monkeypatch.setattr(sync.subprocess, 'run', FilesystemSftp(inbox))
+    with pytest.raises(ValueError):
+        sender.run_sender(settings, connect_fn=connector, transport=transport, extract_fn=lambda _: value)
+    path = sender.run_sender(settings, connect_fn=connector, transport=transport,
+                             extract_fn=lambda _: value, reference_date=date(2026, 11, 30))
+    assert path.is_file()
+    monkeypatch.setenv('IBD_ALLOW_SNAPSHOT_V3', 'yes')
+    assert sync.import_inbox(inbox, db) == 1
+    loaded = load_snapshot(db, allow_v3=True)
+    assert loaded['fonte_aso'] == value['fonte_aso'] and loaded['certificates'] == value['certificates']
+    client = client_for(monkeypatch, StoredSource(db, allow_v3=True))
+    sign_in(client)
+    assert client.get('/').status_code == 200
+    assert client.get('/asos.pdf?company=1').status_code == 200
+    client.close()
+
+
+@pytest.mark.parametrize('failure', ['partial', 'corrupt'])
+def test_v3_incomplete_or_corrupted_never_imported(receiver, monkeypatch, failure):
+    inbox, db = receiver
+    value = v3.__wrapped__()
+    folder = inbox / ('attempt-' + uuid4().hex); folder.mkdir()
+    payload = json.dumps(value).encode()
+    path = folder / (value['snapshot_id'] + '.snapshot.json')
+    path.write_bytes(payload)
+    manifest = json.dumps(sync._manifest(payload, value, path.name)).encode()
+    sync._manifest_path(path).write_bytes(manifest)
+    if failure == 'corrupt':
+        path.write_bytes(payload + b' ')
+        (folder / 'ready').write_bytes(manifest)
+    monkeypatch.setenv('IBD_ALLOW_SNAPSHOT_V3', 'yes')
+    assert sync.import_inbox(inbox, db) == 0
+    assert load_snapshot(db, allow_v3=True) is None
