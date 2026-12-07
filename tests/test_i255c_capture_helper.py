@@ -14,7 +14,8 @@ spec.loader.exec_module(module)
 def test_capture_publishes_only_valid_complete_bundle(tmp_path):
     source = tmp_path / 'source'
     target = tmp_path / 'backup'
-    target.mkdir()
+    target.mkdir(mode=0o700)
+    target.chmod(0o700)
     for name in module.COMPONENTS:
         (source / name).mkdir(parents=True)
     for name in ('panel/painel.sqlite3', 'identity/identity.sqlite3', 'ingestion/state.sqlite3'):
@@ -31,7 +32,8 @@ def test_capture_failure_does_not_publish(tmp_path):
     source = tmp_path / 'source'
     target = tmp_path / 'backup'
     source.mkdir()
-    target.mkdir()
+    target.mkdir(mode=0o700)
+    target.chmod(0o700)
     with pytest.raises(Exception):
         module.capture(source, target, 'incomplete')
     assert not (target / 'incomplete').exists()
@@ -40,7 +42,8 @@ def test_capture_failure_does_not_publish(tmp_path):
 def _restore_fixture(tmp_path):
     source = tmp_path / 'source'
     backup_root = tmp_path / 'backups'
-    backup_root.mkdir()
+    backup_root.mkdir(mode=0o700)
+    backup_root.chmod(0o700)
     for name in module.COMPONENTS:
         (source / name).mkdir(parents=True)
     for name in ('panel/painel.sqlite3', 'identity/identity.sqlite3', 'ingestion/state.sqlite3'):

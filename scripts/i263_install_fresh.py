@@ -1,10 +1,11 @@
-"""I26.3.3-R1.3: instalação nova e homologação em um fluxo, exclusivamente sintético."""
+"""I26.3.3-R1.3 / F1-A: instalação sintética consolidada e preflight operacional autorizado."""
 from __future__ import annotations
 import argparse, hashlib, importlib, json, os, re, shutil, subprocess, sys, unicodedata
 from pathlib import Path
 from uuid import uuid4
 from i263_prepare_fresh import (
-    COMMON, Docker, IMAGE_ID, lab_names, prepare, require, checked_helper, record,
+    COMMON, Docker, IMAGE, IMAGE_ID, lab_names, operational_names,
+    validate_operational_params, prepare, require, checked_helper, record,
 )
 from i263_start_fresh import (
     directory, regular, digest, verify_project_empty, preflight, service_id,
@@ -224,8 +225,34 @@ def gate(docker,root,lab_id,extractor,create_tls,proxy_image):
     print("FRESH_INSTALLATION_HOMOLOGATION=PASS; PRODUCTION=NOT_AUTHORIZED")
     return 0
 
-def execute(docker,root,lab_id,*,apply=False,confirm_custody=False):
-    require(re.fullmatch(r"20[0-9]{6}-r(?:0[5-9]|[1-9][0-9]+)",lab_id),
+def execute(docker,root,lab_id=None,*,apply=False,confirm_custody=False,
+            operational_prefix=None,authorized_operational_prefix=None,
+            image=IMAGE,image_id=IMAGE_ID,proxy_network=None,
+            trusted_proxy_ip="127.0.0.1",admin_login="admin-lab"):
+    is_operational = operational_prefix is not None or authorized_operational_prefix is not None
+    require((lab_id is not None) != is_operational,"EXCLUSIVE_TARGET_MODE_REQUIRED")
+    if is_operational:
+        require(not apply,"OPERATIONAL_SYNTHETIC_INSTALL_REFUSED")
+        project,prefix,names=operational_names(operational_prefix,authorized_operational_prefix)
+        validate_operational_params(
+            image=image,image_id=image_id,proxy_network=proxy_network,
+            trusted_proxy_ip=trusted_proxy_ip,admin_login=admin_login,
+            require_credential=False,
+        )
+        verify_project_empty(docker,project,environment="operational")
+        require(
+            prepare(
+                docker,root,apply=False,
+                operational_prefix=operational_prefix,
+                authorized_operational_prefix=authorized_operational_prefix,
+                image=image,image_id=image_id,proxy_network=proxy_network,
+                trusted_proxy_ip=trusted_proxy_ip,admin_login=admin_login,
+            )==2,
+            "PREPARATION_PREFLIGHT_FAILED",
+        )
+        print("OPERATIONAL_INSTALLATION_PREFLIGHT=PASS; STARTUP=NOT_AUTHORIZED")
+        return 2
+    require(isinstance(lab_id,str) and re.fullmatch(r"20[0-9]{6}-r(?:0[5-9]|[1-9][0-9]+)",lab_id),
             "NEW_SYNTHETIC_REVISION_R05_OR_LATER_REQUIRED")
     project,prefix,names=lab_names(lab_id)
     verify_project_empty(docker,project)
@@ -251,7 +278,14 @@ def execute(docker,root,lab_id,*,apply=False,confirm_custody=False):
 
 def main(argv=None):
     p=argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--lab-id",required=True)
+    p.add_argument("--lab-id")
+    p.add_argument("--operational-prefix")
+    p.add_argument("--authorized-operational-prefix")
+    p.add_argument("--image",default=IMAGE)
+    p.add_argument("--image-id",default=IMAGE_ID)
+    p.add_argument("--proxy-network")
+    p.add_argument("--trusted-proxy-ip",default="127.0.0.1")
+    p.add_argument("--admin-login",default="admin-lab")
     p.add_argument("--docker",default=shutil.which("docker"))
     p.add_argument("--apply",action="store_true")
     p.add_argument("--confirm-synthetic-custody-reviewed",action="store_true")
@@ -260,6 +294,14 @@ def main(argv=None):
     root=Path(__file__).resolve().parents[1]
     directory(root/"artifacts")
     with exclusive_lock(root/"artifacts"/".i255c-capture.lock"):
+        if a.operational_prefix is not None or a.authorized_operational_prefix is not None:
+            return execute(
+                Docker(a.docker),root,apply=a.apply,
+                operational_prefix=a.operational_prefix,
+                authorized_operational_prefix=a.authorized_operational_prefix,
+                image=a.image,image_id=a.image_id,proxy_network=a.proxy_network,
+                trusted_proxy_ip=a.trusted_proxy_ip,admin_login=a.admin_login,
+            )
         return execute(Docker(a.docker),root,a.lab_id,apply=a.apply,
                        confirm_custody=a.confirm_synthetic_custody_reviewed)
 

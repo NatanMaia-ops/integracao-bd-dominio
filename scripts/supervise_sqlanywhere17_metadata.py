@@ -7,6 +7,7 @@ import importlib.util
 import json
 import math
 import os
+import re
 import subprocess
 import sys
 import threading
@@ -72,7 +73,8 @@ def _aso_odbc_diagnostic(error, driver):
 ISOLATED_FAILURES = WORKER_FAILURES | frozenset({"entrada_invalida", "snapshot_v1_invalido",
                                                   "gravacao_privada_falhou", "extracao_falhou"})
 SUPERVISOR_FAILURES = frozenset({"timeout", "cancelado", "processo_ou_saida_invalida",
-                                 "falha_supervisao", "auxiliares_ativos", "limpeza_nao_confirmada"})
+                                 "falha_supervisao", "auxiliares_ativos", "limpeza_nao_confirmada",
+                                 "execucao_concorrente"})
 MAX_INPUT = 16384
 MAX_OUTPUT = 131072
 CREATE_SUSPENDED = 0x00000004
@@ -82,6 +84,23 @@ MIN_JOB_MEMORY_MB = 32
 MAX_JOB_MEMORY_MB = 16384
 MIN_JOB_MEMORY_BYTES = MIN_JOB_MEMORY_MB * 1024 * 1024
 MAX_JOB_MEMORY_BYTES = MAX_JOB_MEMORY_MB * 1024 * 1024
+ERROR_ALREADY_EXISTS = 183
+DEFAULT_LOCK_NAME = "Local\\IBD-SQLAnywhere-Supervisor"
+_LOCK_NAME_RE = re.compile(r"^Local\\IBD-[A-Za-z0-9._-]{1,96}$")
+_LOCK_GUARD = threading.Lock()
+_ACTIVE_LOCKS = set()
+_MAIN_LOCK_CTX = threading.local()
+_MUTEX_WINDLL = getattr(ctypes, "WinDLL", None)
+
+
+class ConcurrentExecutionError(RuntimeError):
+    """Indica recusa fail-closed por execução concorrente ativa do supervisor."""
+
+
+def _validate_lock_name(name):
+    if type(name) is not str or not name.isascii() or not _LOCK_NAME_RE.fullmatch(name):
+        raise ValueError("nome de trava inválido")
+    return name
 
 
 def _validate_memory_limit_bytes(value):
@@ -316,8 +335,76 @@ class Job:
         self.handle = None
 
 
+class SingleExecutionLock:
+    """Trava cooperativa de execução única (in-process + mutex Windows cross-process)."""
+
+    def __init__(self, name=DEFAULT_LOCK_NAME):
+        self.name = _validate_lock_name(name)
+        self.api = None
+        self.handle = None
+        self._acquired = False
+
+    def acquire(self):
+        if self._acquired:
+            raise ConcurrentExecutionError("execucao_concorrente")
+        with _LOCK_GUARD:
+            if self.name in _ACTIVE_LOCKS:
+                raise ConcurrentExecutionError("execucao_concorrente")
+            _ACTIVE_LOCKS.add(self.name)
+        try:
+            if os.name == "nt":
+                if _MUTEX_WINDLL is None:
+                    raise RuntimeError("trava indisponível")
+                api = _MUTEX_WINDLL("kernel32.dll", use_last_error=True, winmode=0x00000800)
+                api.CreateMutexW.argtypes = (ctypes.c_void_p, wintypes.BOOL, wintypes.LPCWSTR)
+                api.CreateMutexW.restype = wintypes.HANDLE
+                api.CloseHandle.argtypes = (wintypes.HANDLE,)
+                api.CloseHandle.restype = wintypes.BOOL
+                ctypes.set_last_error(0)
+                handle = api.CreateMutexW(None, False, self.name)
+                err = ctypes.get_last_error()
+                if not handle:
+                    raise RuntimeError("trava indisponível")
+                if err == ERROR_ALREADY_EXISTS:
+                    api.CloseHandle(handle)
+                    raise ConcurrentExecutionError("execucao_concorrente")
+                self.api = api
+                self.handle = handle
+            self._acquired = True
+            return self
+        except BaseException:
+            with _LOCK_GUARD:
+                _ACTIVE_LOCKS.discard(self.name)
+            raise
+
+    def release(self):
+        if not self._acquired:
+            return
+        close_error = False
+        try:
+            if self.handle is not None and self.api is not None:
+                if not self.api.CloseHandle(self.handle):
+                    close_error = True
+        finally:
+            self.handle = None
+            self.api = None
+            self._acquired = False
+            with _LOCK_GUARD:
+                _ACTIVE_LOCKS.discard(self.name)
+        if close_error:
+            raise RuntimeError("liberação de trava não confirmada")
+
+    def __enter__(self):
+        return self.acquire()
+
+    def __exit__(self, exc_type, exc, tb):
+        self.release()
+        return False
+
+
 def supervise(command, payload, timeout, *, job_factory=Job, popen=subprocess.Popen,
-              resume=_resume_primary_thread, exchange=_exchange, memory_limit_bytes=None):
+              resume=_resume_primary_thread, exchange=_exchange, memory_limit_bytes=None,
+              lock_name=DEFAULT_LOCK_NAME, lock_factory=SingleExecutionLock):
     """Cria o worker suspenso, associa ao Job e somente então o retoma."""
     if type(timeout) not in (int, float) or not math.isfinite(timeout) or not 1 <= timeout <= 600:
         raise ValueError("limite inválido")
@@ -325,10 +412,14 @@ def supervise(command, payload, timeout, *, job_factory=Job, popen=subprocess.Po
         raise ValueError("entrada inválida")
     if memory_limit_bytes is not None:
         _validate_memory_limit_bytes(memory_limit_bytes)
-    job, process, assigned = None, None, False
+    _validate_lock_name(lock_name)
+    job, process, assigned, lock = None, None, False, None
     deadline = time.monotonic() + timeout
     outcome = {"status": "INCONCLUSIVO", "motivo": "falha_supervisao", "total_processos": None, "limpeza_confirmada": False}
     try:
+        if not (lock_factory is SingleExecutionLock and getattr(_MAIN_LOCK_CTX, "held", None) == lock_name):
+            lock = lock_factory(lock_name)
+            lock.acquire()
         job = job_factory() if memory_limit_bytes is None else job_factory(memory_limit_bytes=memory_limit_bytes)
         process = popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                         shell=False, creationflags=CREATE_SUSPENDED | getattr(subprocess, "CREATE_NO_WINDOW", 0))
@@ -353,6 +444,8 @@ def supervise(command, payload, timeout, *, job_factory=Job, popen=subprocess.Po
                 outcome.update(motivo="concluido", exit_code=process.returncode, output=stdout)
             else:
                 outcome["motivo"] = "processo_ou_saida_invalida"
+    except ConcurrentExecutionError:
+        outcome["motivo"] = "execucao_concorrente"
     except subprocess.TimeoutExpired:
         outcome["motivo"] = "timeout"
     except Exception:
@@ -404,6 +497,11 @@ def supervise(command, payload, timeout, *, job_factory=Job, popen=subprocess.Po
                 outcome["limpeza_confirmada"] = False
         if job is None and process is None:
             outcome["limpeza_confirmada"] = True
+        if lock is not None:
+            try:
+                lock.release()
+            except Exception:
+                outcome["limpeza_confirmada"] = False
         if not outcome["limpeza_confirmada"]:
             outcome.pop("output", None)
             outcome["motivo"] = "limpeza_nao_confirmada"
@@ -917,6 +1015,7 @@ def main(argv=None):
     if not args.execucao_autorizada or not _hidden_console_ready():
         print("INCONCLUSIVO: autorização, Windows ou terminal interativo não confirmados.")
         return 2
+    execution_lock = None
     try:
         memory_limit_bytes = (
             _parse_memory_limit_mb(args.limite_memoria_mb)
@@ -978,6 +1077,7 @@ def main(argv=None):
                 raise ValueError("parâmetros inválidos")
         elif args.empresa is not None or args.data_base is not None or args.apos is not None or args.contrato is not None:
             raise ValueError("parâmetros inválidos")
+        execution_lock = SingleExecutionLock(DEFAULT_LOCK_NAME).acquire()
         with warnings.catch_warnings():
             warnings.simplefilter("error", getpass.GetPassWarning)
             fields = SHMEM_FIELDS if args.modo in ("shmem", "semantico", "listar-empresas", "extracao-isolada", "selecionar-candidatas", "diagnosticar-relacionamento", "diagnosticar-empresa", "diagnosticar-ferias", "verificar-snapshot", "descobrir-metadados-aso", "listar-candidatos-aso", "detalhar-candidatos-aso", "diagnosticar-fontes-aso") else FIELDS
@@ -1009,11 +1109,15 @@ def main(argv=None):
                 if args.enviar_https:
                     values['retorno_identificador'] = 'yes'
         payload = json.dumps(values, ensure_ascii=True).encode("ascii")
-        if memory_limit_bytes is None:
-            result = supervise([sys.executable, "-I", "-B", str(Path(__file__).resolve()), "--worker"], payload, args.timeout)
-        else:
-            result = supervise([sys.executable, "-I", "-B", str(Path(__file__).resolve()), "--worker"], payload, args.timeout,
-                               memory_limit_bytes=memory_limit_bytes)
+        _MAIN_LOCK_CTX.held = execution_lock.name
+        try:
+            if memory_limit_bytes is None:
+                result = supervise([sys.executable, "-I", "-B", str(Path(__file__).resolve()), "--worker"], payload, args.timeout)
+            else:
+                result = supervise([sys.executable, "-I", "-B", str(Path(__file__).resolve()), "--worker"], payload, args.timeout,
+                                   memory_limit_bytes=memory_limit_bytes)
+        finally:
+            _MAIN_LOCK_CTX.held = None
         if result["motivo"] != "concluido":
             reason = result["motivo"]
             if args.modo == "extracao-isolada" and reason not in SUPERVISOR_FAILURES:
@@ -1154,9 +1258,18 @@ def main(argv=None):
             raise ValueError("resultado inválido")
         print(json.dumps(report, ensure_ascii=True, sort_keys=True))
         return result["exit_code"]
+    except ConcurrentExecutionError:
+        print("INCONCLUSIVO: execucao_concorrente.")
+        return 2
     except (Exception, KeyboardInterrupt):
         print("INCONCLUSIVO: supervisão não concluída.")
         return 2
+    finally:
+        if execution_lock is not None:
+            try:
+                execution_lock.release()
+            except Exception:
+                pass
 
 
 if __name__ == "__main__":

@@ -1,4 +1,4 @@
-"""I26.3.3-R1.2 — gate e homologação da instalação nova, somente sintética r04+."""
+"""I26.3.3-R1.2 / F1-A — gate sintético r04+ e preflight operacional autorizado."""
 from __future__ import annotations
 import argparse
 import hashlib
@@ -12,7 +12,8 @@ import sys
 import time
 from uuid import uuid4
 from i263_prepare_fresh import (
-    COMMON, FINAL, IDENTITY_VERIFY, Docker, IMAGE_ID, lab_names,
+    COMMON, FINAL, IDENTITY_VERIFY, Docker, IMAGE, IMAGE_ID, lab_names,
+    operational_names, validate_operational_params, identity_verify_code,
     compose_values, validate_compose, require, checked_helper, record,
 )
 from i255c_lock import exclusive_lock
@@ -46,10 +47,22 @@ def load_marker(runtime, name):
     require(result.get("phase")==name,"MARKER_PHASE_MISMATCH")
     return result
 
-def validate_markers(runtime, project, prefix, names, compose):
+def validate_markers(runtime, project, prefix, names, compose, *,
+                     environment="synthetic", image=IMAGE, image_id=IMAGE_ID,
+                     proxy_network=None, trusted_proxy_ip="127.0.0.1",
+                     admin_login="admin-lab"):
     directory(runtime)
-    expected={"project":project,"prefix":prefix,"image_id":IMAGE_ID,"volumes":names,
+    expected={"project":project,"prefix":prefix,"image_id":image_id,"volumes":names,
               "compose_sha256":digest(compose)}
+    if environment == "operational":
+        expected.update({
+            "environment": "operational",
+            "scope": "authorized_operational",
+            "image": image,
+            "proxy_network": proxy_network,
+            "trusted_proxy_ip": trusted_proxy_ip,
+            "admin_login": admin_login,
+        })
     for phase in ("BOOTSTRAP_INCOMPLETE","PREPARED_AWAITING_FIRST_IMPORT"):
         marker=load_marker(runtime,phase)
         require(all(marker.get(key)==v for key,v in expected.items()), "PREPARATION_BINDING_MISMATCH")
@@ -62,7 +75,12 @@ def validate_markers(runtime, project, prefix, names, compose):
                      "FRESH_LAB_COMPLETED")), "PREVIOUS_GATE_STATE_PRESERVED")
     require(not os.path.lexists(runtime/"tls"), "PREVIOUS_TLS_STATE_PRESERVED")
     session=regular(runtime/"session_secret")
-    values=compose_values(project,names,session)
+    values=(
+        compose_values(project,names,session,image=image,
+                       proxy_network=proxy_network,trusted_proxy_ip=trusted_proxy_ip)
+        if environment == "operational"
+        else compose_values(project,names,session)
+    )
     env=regular(runtime/"compose.env")
     expected_env="".join(f"{k}='{v}'\n" for k,v in values.items())
     require(env.read_text(encoding="utf-8")==expected_env, "ENV_CHANGED")
@@ -70,8 +88,11 @@ def validate_markers(runtime, project, prefix, names, compose):
             "SESSION_SECRET_INVALID")
     return expected
 
-def validate_runtime_config(cfg,names,project,session):
-    validate_compose(cfg,names,project)
+def validate_runtime_config(cfg,names,project,session,*,image=IMAGE,proxy_network=None):
+    if image == IMAGE and proxy_network is None:
+        validate_compose(cfg,names,project)
+    else:
+        validate_compose(cfg,names,project,image=image,proxy_network=proxy_network)
     for name,targets in TARGETS.items():
         s=cfg["services"][name]
         require(s.get("user")==USERS[name] and s.get("read_only") is True
@@ -99,26 +120,47 @@ def compose_args(root,runtime,project):
     return ["compose","-p",project,"--env-file",str(runtime/"compose.env"),
             "-f",str(root/"deploy/i25/compose.json"),"--profile","importer","--profile","maintenance"]
 
-def verify_project_empty(docker,project):
+def verify_project_empty(docker,project,*,environment="synthetic"):
     require(not docker.run("ps","-aq","--filter","label=com.docker.compose.project="+project).strip(),
             "PROJECT_CONTAINERS_EXIST")
     require(not docker.run("ps","-aq","--filter","name=^/"+project+"-proxy$").strip(),
             "PROXY_NAME_OCCUPIED")
-    require(project+"-net" not in docker.run("network","ls","--format","{{.Name}}").splitlines(),
-            "NETWORK_ALREADY_EXISTS")
+    if environment == "synthetic":
+        require(project+"-net" not in docker.run("network","ls","--format","{{.Name}}").splitlines(),
+                "NETWORK_ALREADY_EXISTS")
 
-def preflight(docker,root,runtime,project,prefix,names):
-    binding=validate_markers(runtime,project,prefix,names,root/"deploy/i25/compose.json")
-    docker.image_check()
-    require(docker.volume_inventory(project,names),"VOLUMES_MISSING")
-    verify_project_empty(docker,project)
+def preflight(docker,root,runtime,project,prefix,names,*,
+              environment="synthetic",image=IMAGE,image_id=IMAGE_ID,
+              proxy_network=None,trusted_proxy_ip="127.0.0.1",admin_login="admin-lab"):
+    is_operational = environment == "operational"
+    if is_operational:
+        binding=validate_markers(runtime,project,prefix,names,root/"deploy/i25/compose.json",
+                                 environment=environment,image=image,image_id=image_id,
+                                 proxy_network=proxy_network,trusted_proxy_ip=trusted_proxy_ip,
+                                 admin_login=admin_login)
+        docker.image_check(image=image,image_id=image_id)
+        require(docker.volume_inventory(project,names,environment=environment),"VOLUMES_MISSING")
+        verify_project_empty(docker,project,environment=environment)
+    else:
+        binding=validate_markers(runtime,project,prefix,names,root/"deploy/i25/compose.json")
+        docker.image_check()
+        require(docker.volume_inventory(project,names),"VOLUMES_MISSING")
+        verify_project_empty(docker,project)
     cmd=compose_args(root,runtime,project)
     cfg=json.loads(docker.run(*cmd,"config","--format","json"))
-    validate_runtime_config(cfg,names,project,runtime/"session_secret")
+    if is_operational:
+        validate_runtime_config(cfg,names,project,runtime/"session_secret",
+                                image=image,proxy_network=proxy_network)
+        helper_kw={"image_id":image_id}
+        id_code=identity_verify_code(admin_login)
+    else:
+        validate_runtime_config(cfg,names,project,runtime/"session_secret")
+        helper_kw={}
+        id_code=IDENTITY_VERIFY
     checked_helper(docker,names,FINAL,"PREPARED_LAYOUT_AND_THREE_SQLITE=PASS",
-                   readonly=True,caps=("DAC_OVERRIDE",))
-    checked_helper(docker,{"identity":names["identity"]},IDENTITY_VERIFY,
-                   "IDENTITY_BOOTSTRAP_AND_EMPTY_SCOPE=PASS",user="10001:10001",readonly=True)
+                   readonly=True,caps=("DAC_OVERRIDE",),**helper_kw)
+    checked_helper(docker,{"identity":names["identity"]},id_code,
+                   "IDENTITY_BOOTSTRAP_AND_EMPTY_SCOPE=PASS",user="10001:10001",readonly=True,**helper_kw)
     # Previous prepared root layout is insufficient alone: make the empty inbox,
     # panel, receipts and custody check explicit; FINAL already checks them.
     print("FRESH_GATE_PREFLIGHT=PASS")
@@ -201,7 +243,29 @@ def lab_run(docker,network,user,mounts,script,*,snapshot=None,terminal=False):
            IMAGE_ID,"-B","/lab.py"]
     return docker.run(*args,terminal=terminal)
 
-def execute(docker,root,lab_id,*,apply=False):
+def execute(docker,root,lab_id=None,*,apply=False,
+            operational_prefix=None,authorized_operational_prefix=None,
+            image=IMAGE,image_id=IMAGE_ID,proxy_network=None,
+            trusted_proxy_ip="127.0.0.1",admin_login="admin-lab"):
+    is_operational = operational_prefix is not None or authorized_operational_prefix is not None
+    require((lab_id is not None) != is_operational,"EXCLUSIVE_TARGET_MODE_REQUIRED")
+    if is_operational:
+        require(not apply,"OPERATIONAL_SYNTHETIC_GATE_REFUSED")
+        project,prefix,names=operational_names(operational_prefix,authorized_operational_prefix)
+        validate_operational_params(
+            image=image,image_id=image_id,proxy_network=proxy_network,
+            trusted_proxy_ip=trusted_proxy_ip,admin_login=admin_login,
+            require_credential=False,
+        )
+        runtime=root/"artifacts"/(project+"-runtime")
+        preflight(
+            docker,root,runtime,project,prefix,names,
+            environment="operational",image=image,image_id=image_id,
+            proxy_network=proxy_network,trusted_proxy_ip=trusted_proxy_ip,
+            admin_login=admin_login,
+        )
+        print("OPERATIONAL_PREFLIGHT=PASS; STARTUP=NOT_AUTHORIZED")
+        return 2
     project,prefix,names=lab_names(lab_id)
     runtime=root/"artifacts"/(project+"-runtime")
     binding,cmd=preflight(docker,root,runtime,project,prefix,names)
@@ -309,7 +373,14 @@ def execute(docker,root,lab_id,*,apply=False):
 
 def main(argv=None):
     p=argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--lab-id",required=True)
+    p.add_argument("--lab-id")
+    p.add_argument("--operational-prefix")
+    p.add_argument("--authorized-operational-prefix")
+    p.add_argument("--image",default=IMAGE)
+    p.add_argument("--image-id",default=IMAGE_ID)
+    p.add_argument("--proxy-network")
+    p.add_argument("--trusted-proxy-ip",default="127.0.0.1")
+    p.add_argument("--admin-login",default="admin-lab")
     p.add_argument("--docker",default=shutil.which("docker"))
     p.add_argument("--apply",action="store_true")
     a=p.parse_args(argv)
@@ -317,6 +388,14 @@ def main(argv=None):
     root=Path(__file__).resolve().parents[1]
     directory(root/"artifacts")
     with exclusive_lock(root/"artifacts"/".i255c-capture.lock"):
+        if a.operational_prefix is not None or a.authorized_operational_prefix is not None:
+            return execute(
+                Docker(a.docker),root,apply=a.apply,
+                operational_prefix=a.operational_prefix,
+                authorized_operational_prefix=a.authorized_operational_prefix,
+                image=a.image,image_id=a.image_id,proxy_network=a.proxy_network,
+                trusted_proxy_ip=a.trusted_proxy_ip,admin_login=a.admin_login,
+            )
         return execute(Docker(a.docker),root,a.lab_id,apply=a.apply)
 
 if __name__=="__main__":

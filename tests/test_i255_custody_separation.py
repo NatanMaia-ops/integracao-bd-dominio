@@ -1,3 +1,5 @@
+import os
+
 import pytest
 
 from integracao_bd_dominio import sync
@@ -5,6 +7,10 @@ from integracao_bd_dominio.snapshots import load_snapshot
 from test_attempt_delivery import receiver, attempt, value
 
 
+@pytest.mark.skipif(
+    os.name != "nt",
+    reason="Custódia POSIX exige modo compartilhado com identidade separada (ver tests/i255_custody_posix_lab.py)",
+)
 def test_separate_custody_keeps_incident_control_independent(receiver, tmp_path, monkeypatch):
     inbox, database = receiver
     custody = tmp_path / 'private-custody'
