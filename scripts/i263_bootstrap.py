@@ -1,6 +1,7 @@
 ﻿"""I26.3.3-R1.1: read-only inventory; preparation is not implemented."""
 import argparse
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -11,7 +12,21 @@ except ModuleNotFoundError:
     from scripts.i255c_lock import exclusive_lock
 
 COMPONENTS=('panel','identity','ingestion','inbox','custody','receipts','receiver','machine-secret','backups','identity-backups')
-IMAGE_ID='sha256:766a36d052659358bc0fc9dda790d5f6e4d3e62b674285f6d68cc11570921e8b'
+HISTORICAL_IMAGE_ID = 'sha256:766a36d052659358bc0fc9dda790d5f6e4d3e62b674285f6d68cc11570921e8b'
+OCI_CONFIG_IMAGE_ID = 'sha256:cba0cb4095c7befd37767fb1c0f7cbaffd2555eff3e2458f51ad99f0bac53d31'
+
+APPROVED_IMAGE_IDS = frozenset({
+    HISTORICAL_IMAGE_ID,
+    OCI_CONFIG_IMAGE_ID,
+})
+
+def resolve_image_id():
+    selected = os.environ.get('IBD_APPROVED_IMAGE_ID', HISTORICAL_IMAGE_ID)
+    if selected not in APPROVED_IMAGE_IDS:
+        raise ValueError('UNAPPROVED_IMAGE_ID')
+    return selected
+
+IMAGE_ID = resolve_image_id()
 
 def validate_volumes(names,prefix):
     if not isinstance(prefix,str) or not re.fullmatch(r'[a-z0-9][a-z0-9-]{1,60}-',prefix):
