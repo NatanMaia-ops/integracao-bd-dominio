@@ -48,9 +48,11 @@ def _isolated_reference_date(value):
     return result
 WORKER_FAILURES = frozenset({"entrada_invalida", "dependencia_indisponivel", "verificador_indisponivel",
                              "antes_da_conexao", "tentativa_de_conexao", "apos_retorno_da_conexao",
-                             "limite_instrucao_falhou", "consulta_propriedades_falhou", "propriedades_inconclusivas",
-                             "servidor_banco_divergente", "arquivo_divergente", "usuario_divergente",
-                             "protocolo_inconclusivo", "consulta_metadados_falhou", "limpeza_falhou"})
+                             "limite_instrucao_falhou", "autocommit_indeterminado",
+                             "isolamento_observado_indisponivel", "consulta_propriedades_falhou",
+                             "propriedades_inconclusivas", "servidor_banco_divergente", "arquivo_divergente",
+                             "usuario_divergente", "protocolo_inconclusivo", "consulta_metadados_falhou",
+                             "limpeza_falhou"})
 WORKER_CLEANUP_FAILURES = frozenset({"fechamento_cursor_falhou", "rollback_falhou", "fechamento_conexao_falhou"})
 SHMEM_PRE_FAILURES = frozenset({"server_invalido", "database_invalido", "sqlconnect_configurado",
                                 "file_identity_ausente", "uid_invalido", "senha_vazia", "preparacao_inicial_falhou"})
@@ -71,7 +73,10 @@ def _aso_odbc_diagnostic(error, driver):
             state = args[0]
     return {"sqlstate": state, "codigo_nativo": "INDISPONIVEL"}
 ISOLATED_FAILURES = WORKER_FAILURES | frozenset({"entrada_invalida", "snapshot_v1_invalido",
-                                                  "gravacao_privada_falhou", "extracao_falhou"})
+                                                  "gravacao_privada_falhou", "extracao_falhou",
+                                                  "divergencia_dupla_leitura", "passada_1_falhou",
+                                                  "passada_2_falhou", "conexao_reutilizada",
+                                                  "estrategia_snapshot_removida"})
 SUPERVISOR_FAILURES = frozenset({"timeout", "cancelado", "processo_ou_saida_invalida",
                                  "falha_supervisao", "auxiliares_ativos", "limpeza_nao_confirmada",
                                  "execucao_concorrente"})
@@ -118,6 +123,20 @@ def _parse_memory_limit_mb(raw):
     if not MIN_JOB_MEMORY_MB <= mb <= MAX_JOB_MEMORY_MB:
         raise ValueError("limite de memória inválido")
     return mb * 1024 * 1024
+
+
+def _parse_pass_interval(raw):
+    if type(raw) is str:
+        if not raw.isascii() or re.fullmatch(r"\d{1,2}(?:\.\d{1,3})?", raw) is None:
+            raise ValueError("intervalo entre passadas inválido")
+        value = float(raw)
+    elif type(raw) in (int, float):
+        value = float(raw)
+    else:
+        raise ValueError("intervalo entre passadas inválido")
+    if not math.isfinite(value) or not 0.0 <= value <= 60.0:
+        raise ValueError("intervalo entre passadas inválido")
+    return value
 
 
 class BasicLimit(ctypes.Structure):
@@ -753,6 +772,8 @@ def _worker():
             expected = expected + ("snapshot_version", "fonte_aso")
         if mode == "extracao-isolada" and "retorno_identificador" in values:
             expected = expected + ("retorno_identificador",)
+        if mode == "extracao-isolada" and "intervalo_passadas" in values:
+            expected = expected + ("intervalo_passadas",)
         if mode not in ("tls", "shmem", "semantico", "listar-empresas", "extracao-isolada", "selecionar-candidatas", "diagnosticar-relacionamento", "diagnosticar-empresa", "diagnosticar-ferias", "verificar-snapshot", "descobrir-metadados-aso", "listar-candidatos-aso", "detalhar-candidatos-aso", "diagnosticar-fontes-aso") or set(values) != set(expected):
             raise ValueError("entrada inválida")
         if mode == "diagnosticar-fontes-aso":
@@ -779,6 +800,8 @@ def _worker():
             return_identifier = values.pop('retorno_identificador', 'no')
             if return_identifier not in ('yes', 'no'):
                 raise ValueError('retorno inválido')
+            raw_interval = values.pop("intervalo_passadas", 1.0)
+            pass_interval = _parse_pass_interval(raw_interval)
             reference_date = _isolated_reference_date(values.pop("data_base"))
             isolated_version, isolated_source = "1", None
             if "snapshot_version" in values:
@@ -812,7 +835,8 @@ def _worker():
         if mode == "extracao-isolada":
             version_options = {"snapshot_version": 3, "fonte_aso": isolated_source} if isolated_version == "3" else {}
             snapshot = isolated.extract_after_guard(
-                verifier, connect, companies=scope, reference_date=reference_date, **version_options, **values,
+                verifier, connect, companies=scope, reference_date=reference_date,
+                pass_interval_seconds=pass_interval, **version_options, **values,
             )
             stage = "snapshot_v1_invalido"
             payload = isolated.encode_snapshot(snapshot, **({"snapshot_version": 3} if isolated_version == "3" else {}))
@@ -930,11 +954,17 @@ def _worker():
             details["odbc"] = odbc_diagnostic[0]
         if mode == "extracao-isolada":
             if stage == "apos_retorno_da_conexao":
-                details["motivo"] = error.code if type(error) is getattr(verifier, "ShmemFailure", None) and error.code in ISOLATED_FAILURES else "extracao_falhou"
-                if type(error) is getattr(verifier, "ShmemFailure", None):
+                err_code = getattr(error, "code", None)
+                err_cleanup = getattr(error, "cleanup", ())
+                if type(err_code) is str and err_code in ISOLATED_FAILURES:
+                    details["motivo"] = err_code
                     details.pop("limpeza", None)
-                    if error.cleanup:
-                        details["limpeza"] = list(error.cleanup)
+                    if isinstance(err_cleanup, (tuple, list)) and err_cleanup:
+                        details["limpeza"] = [item for item in err_cleanup if item in WORKER_CLEANUP_FAILURES]
+                        if not details["limpeza"]:
+                            details.pop("limpeza", None)
+                else:
+                    details["motivo"] = "extracao_falhou"
             elif stage not in ISOLATED_FAILURES:
                 details["motivo"] = "gravacao_privada_falhou" if stage == "gravacao_privada_falhou" else stage
             if details["motivo"] not in ISOLATED_FAILURES:
@@ -1006,6 +1036,7 @@ def main(argv=None):
     parser.add_argument("--contrato")
     parser.add_argument("--snapshot-version")
     parser.add_argument("--fonte-aso")
+    parser.add_argument("--intervalo-passadas")
     parser.add_argument('--enviar-https', action='store_true')
     parser.add_argument('--https-url')
     parser.add_argument('--https-sender-id')
@@ -1036,7 +1067,7 @@ def main(argv=None):
             return 2
         if args.segunda_data_base is not None:
             raise ValueError('parâmetros inválidos')
-        if args.modo != "extracao-isolada" and (args.snapshot_version is not None or args.fonte_aso is not None):
+        if args.modo != "extracao-isolada" and (args.snapshot_version is not None or args.fonte_aso is not None or args.intervalo_passadas is not None):
             raise ValueError("parâmetros inválidos")
         if args.modo == "diagnosticar-fontes-aso":
             if args.apos is not None or args.contrato is not None or args.empresa is None or len(args.empresa) != 1:
@@ -1075,6 +1106,8 @@ def main(argv=None):
             if any(not value.isascii() or not value.isdecimal() or int(value) <= 0 or str(int(value)) != value
                    for value in args.empresa) or len(set(args.empresa)) != len(args.empresa):
                 raise ValueError("parâmetros inválidos")
+            if args.intervalo_passadas is not None:
+                _parse_pass_interval(args.intervalo_passadas)
         elif args.empresa is not None or args.data_base is not None or args.apos is not None or args.contrato is not None:
             raise ValueError("parâmetros inválidos")
         execution_lock = SingleExecutionLock(DEFAULT_LOCK_NAME).acquire()
@@ -1106,6 +1139,8 @@ def main(argv=None):
                 )
                 if args.snapshot_version is not None or args.fonte_aso is not None:
                     values.update(snapshot_version=isolated_version, fonte_aso=args.fonte_aso or "atestados_ocupacionais")
+                if args.intervalo_passadas is not None:
+                    values["intervalo_passadas"] = str(_parse_pass_interval(args.intervalo_passadas))
                 if args.enviar_https:
                     values['retorno_identificador'] = 'yes'
         payload = json.dumps(values, ensure_ascii=True).encode("ascii")

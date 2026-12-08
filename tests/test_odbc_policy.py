@@ -72,7 +72,7 @@ def test_prepared_parameters_require_tls_and_explicit_timeouts(remote, policy):
         f";ENC=TLS(TRUSTED_CERTIFICATE={policy.trust_anchor};"
         "CERTIFICATE_NAME=sql.lab.example;MIN_TLS_VERSION=1.2)"
     )
-    assert kwargs == {"autocommit": False, "timeout": 12}
+    assert kwargs == {"timeout": 12}
 
 
 @pytest.mark.parametrize(
@@ -212,6 +212,7 @@ def test_sender_with_complete_policy_cannot_reach_native_odbc_or_pipeline(
 @pytest.fixture
 def session(policy):
     connection = MagicMock()
+    connection.autocommit = False
     connection.cursor.return_value.fetchone.return_value = (
         policy.server,
         policy.database,

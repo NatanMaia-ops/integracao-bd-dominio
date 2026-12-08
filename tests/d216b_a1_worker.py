@@ -25,8 +25,6 @@ if str(ROOT / "src") not in sys.path:
 if str(ROOT / "tests") not in sys.path:
     sys.path.insert(0, str(ROOT / "tests"))
 
-from integracao_bd_dominio.consistent import SA_SQL_ATTR_TXN_ISOLATION, SA_SQL_TXN_SNAPSHOT
-
 _SUPERVISOR_PATH = ROOT / "scripts" / "supervise_sqlanywhere17_metadata.py"
 
 _WRITE_KEYWORDS = re.compile(
@@ -227,19 +225,6 @@ class SyntheticReadOnlyCursor:
         if sleep_seconds > 0 and compact.upper().startswith("SELECT") and "bethadba." in compact.lower():
             time.sleep(sleep_seconds)
 
-        if compact == "SET TEMPORARY OPTION request_timeout = 15":
-            self.connection.request_timeout = "15"
-            self._synthetic_rows = []
-            self._synthetic_description = None
-            self.connection.audit.record("session_option", option="request_timeout", value="15")
-            return self
-
-        if compact == "SELECT CONNECTION_PROPERTY('request_timeout')":
-            self._synthetic_rows = [(self.connection.request_timeout,)]
-            self._synthetic_description = (("request_timeout", None, None, None, None, None, None),)
-            self.connection.audit.record("session_probe", probe="request_timeout")
-            return self
-
         if compact == "SELECT PROPERTY('Name'), DB_PROPERTY('Name'), DB_PROPERTY('File'), CURRENT USER, CONNECTION_PROPERTY('CommNetworkLink')":
             self._synthetic_rows = [self.connection.identity]
             self._synthetic_description = tuple((f"col{i}", None, None, None, None, None, None) for i in range(5))
@@ -247,6 +232,8 @@ class SyntheticReadOnlyCursor:
             return self
 
         if compact == "SELECT CONNECTION_PROPERTY('isolation_level')":
+            if self.connection.fail_isolation_probe:
+                raise RuntimeError("isolation_probe_error")
             self.connection.audit.data["isolation_checks"] += 1
             self._synthetic_rows = [(self.connection.isolation_level,)]
             self._synthetic_description = (("isolation_level", None, None, None, None, None, None),)
@@ -299,7 +286,7 @@ class SyntheticReadOnlyConnection:
         *,
         identity: tuple[str, str, str, str, str],
         audit: AuditRecorder,
-        allow_snapshot: bool = True,
+        fail_isolation_probe: bool = False,
         sleep_seconds: float = 0.0,
     ):
         self.source_db_path = Path(source_db_path).resolve()
@@ -307,10 +294,9 @@ class SyntheticReadOnlyConnection:
             raise FileNotFoundError("Banco sintetico de origem ausente")
         self.identity = identity
         self.audit = audit
-        self.allow_snapshot = allow_snapshot
+        self.fail_isolation_probe = fail_isolation_probe
         self.sleep_seconds = sleep_seconds
         self.autocommit = False
-        self.request_timeout = None
         self.isolation_level = "read committed"
         self.closed = False
 
@@ -329,15 +315,8 @@ class SyntheticReadOnlyConnection:
         return sqlite3.SQLITE_OK if action in _ALLOWED_SQLITE_ACTIONS else sqlite3.SQLITE_DENY
 
     def set_attr(self, attr: int, value: int):
-        if self.closed:
-            raise RuntimeError("Conexao encerrada")
         self.audit.data["isolation_set_attrs"].append([attr, value])
-        if attr == SA_SQL_ATTR_TXN_ISOLATION and value == SA_SQL_TXN_SNAPSHOT:
-            if self.allow_snapshot:
-                self.isolation_level = "snapshot"
-            self.audit.record("set_attr", attr=attr, value=value, applied=self.isolation_level)
-        else:
-            raise ValueError("Atributo ODBC nao suportado no adaptador sintetico")
+        raise PermissionError("Alteracao de atributo ODBC via set_attr e proibida")
 
     def cursor(self):
         if self.closed:
@@ -387,7 +366,7 @@ def main() -> int:
     if fault == "wrong_identity":
         expected_identity = ("wrong_server", *expected_identity[1:])
 
-    allow_snapshot = fault != "no_snapshot_isolation"
+    fail_isolation_probe = fault in ("no_snapshot_isolation", "isolation_probe_error")
     sleep_seconds = 0.0
     if fault.startswith("sleep_seconds:"):
         sleep_seconds = float(fault.split(":", 1)[1])
@@ -395,13 +374,13 @@ def main() -> int:
     def synthetic_connect(connection_string, **kwargs):
         if "LINKS=ShMem" not in connection_string or "ASTART=NO" not in connection_string or "TCPIP" in connection_string:
             raise RuntimeError("Politica de transporte ShMem violada")
-        if kwargs != {"UID": "EXTERNO", "PWD": values["pwd"], "timeout": 15, "autocommit": False}:
+        if kwargs != {"UID": "EXTERNO", "PWD": values["pwd"], "timeout": 15}:
             raise RuntimeError("Politica ODBC incompativel")
         return SyntheticReadOnlyConnection(
             source_db,
             identity=expected_identity,
             audit=audit,
-            allow_snapshot=allow_snapshot,
+            fail_isolation_probe=fail_isolation_probe,
             sleep_seconds=sleep_seconds,
         )
 

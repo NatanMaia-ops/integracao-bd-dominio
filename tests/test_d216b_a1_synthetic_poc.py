@@ -44,7 +44,6 @@ from integracao_bd_dominio import (
     sftp_payload,
     sync,
 )
-from integracao_bd_dominio.consistent import SA_SQL_ATTR_TXN_ISOLATION, SA_SQL_TXN_SNAPSHOT
 from integracao_bd_dominio.ingestion_delivery_lab import LabDelivery
 from integracao_bd_dominio.ingestion_state import IngestionState
 from integracao_bd_dominio.snapshots import load_snapshot
@@ -481,36 +480,34 @@ def test_c1_c2_full_a1_chain_readonly_v3_tls_receiver_import_panel(
     assert supervise_outcomes[0]["motivo"] == "concluido"
     assert supervise_outcomes[0]["limpeza_confirmada"] is True
 
-    # Evidencias C2: zero DML/DDL, SNAPSHOT verificado 3x, rollback e close ANTES
-    # da custodia privada e ANTES do transporte HTTPS, sem conexao/processo SQL ativo.
+    # Evidencias C2: zero DML/DDL, zero set_attr, 100% SELECT, isolamento observado
+    # passivamente em 2 passadas independentes, rollback e close ANTES da custodia privada.
     audit = transport_evidence["audit_at_transport_start"]
     assert transport_evidence["worker_terminated_before_transport"] is True
     assert audit["dml_ddl_attempts"] == 0
     assert audit["active_connections"] == 0
     assert audit["closed"] is True
-    assert audit["rollback_count"] >= 2  # consistent.py + run_shmem
-    assert audit["isolation_set_attrs"] == [[SA_SQL_ATTR_TXN_ISOLATION, SA_SQL_TXN_SNAPSHOT]]
-    assert audit["isolation_checks"] == 3
+    assert audit["rollback_count"] == 2
+    assert audit["isolation_set_attrs"] == []
+    assert audit["isolation_checks"] == 2
     assert any("bethadba.geempre" in sql.lower() for sql in audit["sql_statements"])
     assert any("bethadba.foempregados" in sql.lower() for sql in audit["sql_statements"])
     assert any("bethadba.foferias_aquisitivos" in sql.lower() for sql in audit["sql_statements"])
     assert any("bethadba.fomonitoramento_saude_trabalhador" in sql.lower() for sql in audit["sql_statements"])
     assert any("bethadba.foafastamentos" in sql.lower() for sql in audit["sql_statements"])
-    assert all(
-        sql == "SET TEMPORARY OPTION request_timeout = 15" or sql.upper().startswith("SELECT ")
-        for sql in audit["sql_statements"]
-    )
+    assert all(sql.upper().startswith("SELECT ") for sql in audit["sql_statements"])
     assert audit["worker_pid"] != os.getpid()
 
     event_names = [entry["event"] for entry in audit["events"]]
     idx_connect = event_names.index("connect")
-    idx_set_attr = event_names.index("set_attr")
     idx_last_select = max(i for i, name in enumerate(event_names) if name == "sql_select")
-    idx_first_rollback = event_names.index("rollback")
-    idx_close = event_names.index("close")
+    idx_last_rollback = max(i for i, name in enumerate(event_names) if name == "rollback")
+    idx_last_close = max(i for i, name in enumerate(event_names) if name == "close")
     idx_before_write = event_names.index("before_private_write")
     idx_after_write = event_names.index("after_private_write")
-    assert idx_connect < idx_set_attr < idx_last_select < idx_first_rollback < idx_close < idx_before_write < idx_after_write
+    assert event_names.count("connect") == 2
+    assert event_names.count("close") == 2
+    assert idx_connect < idx_last_select < idx_last_rollback < idx_last_close < idx_before_write < idx_after_write
 
     # Arquivo da fonte SQL sintetica permaneceu byte-a-byte intocado.
     assert _sha256_file(source_db) == source_hash_before
@@ -607,7 +604,7 @@ def test_c2_readonly_adapter_blocks_dml_ddl_and_consistent_rejects_non_snapshot(
     assert code == 2
     assert "INCONCLUSIVO" in capsys.readouterr().out
     audit = json.loads(audit_file.read_text(encoding="utf-8"))
-    assert audit["rollback_count"] >= 2
+    assert audit["rollback_count"] >= 1
     assert audit["closed"] is True
     assert audit["active_connections"] == 0
     assert audit["snapshot_id"] is None
@@ -649,7 +646,7 @@ def test_c3_execution_limits_data_limits_job_timeout_and_https_global_timeout(
     assert "INCONCLUSIVO" in capsys.readouterr().out
     audit = json.loads(audit_limit.read_text(encoding="utf-8"))
     assert audit["closed"] is True
-    assert audit["rollback_count"] >= 2
+    assert audit["rollback_count"] >= 1
     assert audit["snapshot_id"] is None
     assert not (folder / "snapshots.sqlite3").exists()
     monkeypatch.delenv("IBD_MAX_EMPLOYEES", raising=False)
@@ -679,7 +676,7 @@ def test_c3_execution_limits_data_limits_job_timeout_and_https_global_timeout(
     assert "INCONCLUSIVO" in capsys.readouterr().out
     audit_b = json.loads(audit_bytes.read_text(encoding="utf-8"))
     assert audit_b["closed"] is True
-    assert audit_b["rollback_count"] >= 2
+    assert audit_b["rollback_count"] >= 1
     assert audit_b["snapshot_id"] is None
     assert not (folder / "snapshots.sqlite3").exists()
     monkeypatch.delenv("IBD_MAX_SNAPSHOT_BYTES", raising=False)

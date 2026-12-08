@@ -25,13 +25,21 @@ def options(folder, sid, parent):
                 sender_id='synthetic', key_id='key', secret=b'x' * 32, companies=(1, 2))
 
 
+def _two_connections():
+    conns = []
+    for _ in range(2):
+        conn = Connection()
+        conn.identity = ('engine', 'banco', r'C:\dados\base.db', 'EXTERNO', 'SharedMemory')
+        conns.append(conn)
+    return conns
+
+
 def test_worker_to_https_without_odbc_and_handles_released(private_destination, monkeypatch, capsys):
     folder, sid, parent = private_destination
-    connection = Connection()
-    connection.identity = ('engine', 'banco', r'C:\dados\base.db', 'EXTERNO', 'SharedMemory')
-    _prepare_worker(monkeypatch, connection, destination=folder)
+    conns = _two_connections()
+    _prepare_worker(monkeypatch, conns, destination=folder)
     assert supervisor._worker() == 0
-    assert connection.rolled_back and connection.closed
+    assert all(c.rolled_back and c.closed for c in conns)
     capsys.readouterr()
     monkeypatch.setitem(sys.modules, 'pyodbc', None)
     monkeypatch.setattr(sender, '_load_private', lambda: storage)
@@ -106,16 +114,15 @@ def test_v3_requires_explicit_version_source_and_scope(private_destination, monk
 
 def test_worker_v3_to_sender_with_explicit_source(private_destination, monkeypatch, capsys):
     folder, sid, parent = private_destination
-    connection = Connection()
-    connection.identity = ('engine', 'banco', r'C:\dados\base.db', 'EXTERNO', 'SharedMemory')
-    _prepare_worker(monkeypatch, connection, destination=folder)
+    conns = _two_connections()
+    _prepare_worker(monkeypatch, conns, destination=folder)
     data = v3.__wrapped__()
     monkeypatch.setattr(core, 'extract_snapshot', Mock(return_value=data))
     request = _worker_input(folder)
     request.update(contrato='json-v3', snapshot_version='3', fonte_aso='monitoramento_saude')
     monkeypatch.setattr(supervisor.sys, 'stdin', SimpleNamespace(buffer=io.BytesIO(json.dumps(request).encode())))
     assert supervisor._worker() == 0
-    assert connection.closed and connection.rolled_back
+    assert all(c.closed and c.rolled_back for c in conns)
     capsys.readouterr()
     monkeypatch.setitem(sys.modules, 'pyodbc', None)
     monkeypatch.setattr(sender, '_load_private', lambda: storage)
@@ -148,9 +155,8 @@ def test_sqlite_wal_header_rejected(private_destination, monkeypatch):
 
 def test_worker_returns_identifier_from_confirmed_v3(private_destination, monkeypatch, capsys):
     folder, sid, parent = private_destination
-    connection = Connection()
-    connection.identity = ('engine', 'banco', r'C:\dados\base.db', 'EXTERNO', 'SharedMemory')
-    _prepare_worker(monkeypatch, connection, destination=folder)
+    conns = _two_connections()
+    _prepare_worker(monkeypatch, conns, destination=folder)
     data = v3.__wrapped__()
     monkeypatch.setattr(core, 'extract_snapshot', Mock(return_value=data))
     request = _worker_input(folder)
@@ -158,7 +164,7 @@ def test_worker_returns_identifier_from_confirmed_v3(private_destination, monkey
     monkeypatch.setattr(supervisor.sys, 'stdin', SimpleNamespace(buffer=io.BytesIO(json.dumps(request).encode())))
     assert supervisor._worker() == 0
     assert json.loads(capsys.readouterr().out) == {'status': 'CONCLUIDO', 'codigo': 'snapshot_v3_gravado', 'snapshot_id': data['snapshot_id']}
-    assert connection.closed and connection.rolled_back
+    assert all(c.closed and c.rolled_back for c in conns)
 
 
 def test_supervisor_never_calls_sender_after_failed_worker(monkeypatch, capsys):

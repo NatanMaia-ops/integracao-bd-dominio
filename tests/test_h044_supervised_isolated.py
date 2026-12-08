@@ -43,7 +43,7 @@ def private_destination(tmp_path):
     return target, sid, tmp_path
 
 
-def _worker_input(destination, *, companies="[1,2]"):
+def _worker_input(destination, *, companies="[1,2]", intervalo_passadas="0"):
     return {
         "mode": "extracao-isolada",
         "server": "engine",
@@ -55,6 +55,7 @@ def _worker_input(destination, *, companies="[1,2]"):
         "destino": str(destination),
         "contrato": "json-v1",
         "data_base": "2026-11-30",
+        "intervalo_passadas": intervalo_passadas,
     }
 
 
@@ -109,7 +110,7 @@ def test_isolated_worker_passes_date_object_to_core_without_database(monkeypatch
     assert json.loads(capsys.readouterr().out)['codigo'] == 'snapshot_v1_gravado'
 
 
-def _prepare_worker(monkeypatch, connection, *, destination, companies="[1,2]", core_module=core,
+def _prepare_worker(monkeypatch, connections, *, destination, companies="[1,2]", core_module=core,
                     writer=None):
     monkeypatch.delenv("SQLCONNECT", raising=False)
     monkeypatch.delenv("IBD_EXTRACTION_SCOPE_MODE", raising=False)
@@ -123,8 +124,8 @@ def _prepare_worker(monkeypatch, connection, *, destination, companies="[1,2]", 
         monkeypatch.setattr(storage, "write_private_snapshot", writer)
     monkeypatch.setattr(supervisor, "_load_private_sqlite", lambda: storage)
     monkeypatch.setattr(core_module, "extract_snapshot", Mock(return_value=snapshot()))
-    monkeypatch.setattr(core_module, "extract_consistently", lambda conn, extract: extract(conn))
-    connect = Mock(return_value=connection)
+    conn_list = connections if isinstance(connections, list) else [connections]
+    connect = Mock(side_effect=conn_list)
     monkeypatch.setitem(sys.modules, "pyodbc", SimpleNamespace(connect=connect))
     return connect
 
@@ -132,13 +133,16 @@ def _prepare_worker(monkeypatch, connection, *, destination, companies="[1,2]", 
 @pytest.mark.skipif(os.name != "nt", reason="Custódia NTFS e Job Object exigem Windows")
 def test_worker_uses_real_shmem_guards_and_real_private_write(private_destination, monkeypatch, capsys):
     folder, _sid, parent = private_destination
-    connection = Connection()
-    connection.identity = ("engine", "banco", r"C:\dados\base.db", "EXTERNO", "SharedMemory")
+    conns = []
+    for _ in range(2):
+        conn = Connection()
+        conn.identity = ("engine", "banco", r"C:\dados\base.db", "EXTERNO", "SharedMemory")
+        conns.append(conn)
     real_write = storage.write_private_snapshot
     def store_after_close(destination, payload, **kwargs):
-        assert connection.rolled_back and connection.closed
+        assert all(c.rolled_back and c.closed for c in conns)
         return real_write(destination, payload, **kwargs)
-    connect = _prepare_worker(monkeypatch, connection, destination=folder, writer=store_after_close)
+    connect = _prepare_worker(monkeypatch, conns, destination=folder, writer=store_after_close)
     publish = Mock(side_effect=AssertionError("publicação proibida"))
     from integracao_bd_dominio import sync
     monkeypatch.setattr(sync, "_publish_and_send", publish)
@@ -147,10 +151,11 @@ def test_worker_uses_real_shmem_guards_and_real_private_write(private_destinatio
     captured = capsys.readouterr()
     assert json.loads(captured.out) == {"status": "CONCLUIDO", "codigo": "snapshot_v1_gravado"}
     assert captured.err == "" and "fixture_secret" not in captured.out + captured.err
-    assert connection.rolled_back and connection.closed
+    assert connect.call_count == 2
+    assert all(c.rolled_back and c.closed for c in conns)
     assert core.extract_snapshot.call_args.kwargs["reference_date"] == date(2026, 11, 30)
-    assert all(cursor.closed for cursor in connection.cursors)
-    assert connect.call_args.kwargs == {"UID": "EXTERNO", "PWD": "fixture_secret", "timeout": 15, "autocommit": False}
+    assert all(cursor.closed for c in conns for cursor in c.cursors)
+    assert connect.call_args.kwargs == {"UID": "EXTERNO", "PWD": "fixture_secret", "timeout": 15}
     assert "LINKS=ShMem" in connect.call_args.args[0] and "TCPIP" not in connect.call_args.args[0]
     assert publish.call_count == 0
     assert storage.read_private_snapshot(folder, snapshot()["snapshot_id"], operator_sid=_sid, operational_dirs=[parent / "operacional"]) == snapshot()
@@ -163,7 +168,7 @@ def test_worker_uses_real_shmem_guards_and_real_private_write(private_destinatio
 @pytest.mark.parametrize("failure,expected", [
     ("server", "servidor_banco_divergente"),
     ("protocol", "protocolo_inconclusivo"),
-    ("isolation", "consulta_metadados_falhou"),
+    ("autocommit", "autocommit_indeterminado"),
     ("rollback", "limpeza_falhou"),
     ("close", "limpeza_falhou"),
 ])
@@ -176,13 +181,13 @@ def test_worker_failures_never_publish_and_preserve_previous(private_destination
                            r"C:\dados\base.db", "EXTERNO", "SharedMemory")
     if failure == "protocol":
         connection.identity = ("engine", "banco", r"C:\dados\base.db", "EXTERNO", "TCPIP")
+    if failure == "autocommit":
+        connection.autocommit = "invalid"
     if failure == "rollback":
         connection.rollback = Mock(side_effect=RuntimeError("fixture_secret"))
     if failure == "close":
         connection.close = Mock(side_effect=RuntimeError("fixture_secret"))
-    connect = _prepare_worker(monkeypatch, connection, destination=folder)
-    if failure == "isolation":
-        monkeypatch.setattr(core, "extract_consistently", Mock(side_effect=RuntimeError("fixture_secret")))
+    connect = _prepare_worker(monkeypatch, [connection], destination=folder)
 
     assert supervisor._worker() == 2
     captured = capsys.readouterr()
@@ -223,9 +228,12 @@ def test_worker_refuses_existing_final_without_replacing_it(private_destination,
     final = folder / "previous.snapshot.json"
     final.write_bytes(b"synthetic previous final")
     storage.write_private_snapshot(folder, json.dumps(snapshot()).encode(), operator_sid=_sid, operational_dirs=[_parent / "operacional"])
-    connection = Connection()
-    connection.identity = ("engine", "banco", r"C:\dados\base.db", "EXTERNO", "SharedMemory")
-    connect = _prepare_worker(monkeypatch, connection, destination=folder)
+    conns = []
+    for _ in range(2):
+        conn = Connection()
+        conn.identity = ("engine", "banco", r"C:\dados\base.db", "EXTERNO", "SharedMemory")
+        conns.append(conn)
+    connect = _prepare_worker(monkeypatch, conns, destination=folder)
 
     assert supervisor._worker() == 2
     captured = capsys.readouterr()
@@ -233,7 +241,7 @@ def test_worker_refuses_existing_final_without_replacing_it(private_destination,
     assert "fixture_secret" not in captured.out + captured.err
     assert final.read_bytes() == b"synthetic previous final"
     assert storage.read_private_snapshot(folder, snapshot()["snapshot_id"], operator_sid=_sid, operational_dirs=[_parent / "operacional"]) == snapshot()
-    connect.assert_called_once()
+    assert connect.call_count == 2
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Entrada supervisionada exige Windows")

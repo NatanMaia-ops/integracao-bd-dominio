@@ -22,17 +22,15 @@ class Cursor:
         self.kind = None
 
     def execute(self, sql):
-        if sql == "SET TEMPORARY OPTION request_timeout = 15":
-            self.kind = "set"
-        elif sql == "SELECT CONNECTION_PROPERTY('request_timeout')":
-            self.kind = "timeout"
+        if sql == "SELECT CONNECTION_PROPERTY('isolation_level')":
+            self.kind = "isolation"
         elif sql.startswith("SELECT PROPERTY('Name'), DB_PROPERTY('Name'), DB_PROPERTY('File')"):
             self.kind = "identity"
         else:
             raise RuntimeError("query fora do fixture")
 
     def fetchone(self):
-        return ("15",) if self.kind == "timeout" else self.connection.identity
+        return ("read committed",) if self.kind == "isolation" else self.connection.identity
 
     def close(self):
         return None
@@ -41,6 +39,7 @@ class Cursor:
 class Connection:
     def __init__(self, values):
         self.identity = (values["server"], values["database"], values["file_identity"], "EXTERNO", "SharedMemory")
+        self.autocommit = False
         self.rolled_back = False
         self.closed = False
 
@@ -57,26 +56,27 @@ class Connection:
 def main():
     raw = sys.stdin.buffer.read(supervisor.MAX_INPUT + 1)
     values = json.loads(raw)
-    connection = Connection(values)
+    connections = []
     verifier = supervisor._load_verifier()
     core = supervisor._load_isolated_core()
     private = supervisor._load_private_snapshot()
     storage = supervisor._load_private_sqlite()
     core.extract_snapshot = lambda *_a, **_kw: snapshot()
-    core.extract_consistently = lambda current, extract: extract(current)
 
     def connect(connection_string, **kwargs):
         if "LINKS=ShMem" not in connection_string or "TCPIP" in connection_string:
             raise RuntimeError("transporte incompatível")
-        if kwargs != {"UID": "EXTERNO", "PWD": values["pwd"], "timeout": 15, "autocommit": False}:
+        if kwargs != {"UID": "EXTERNO", "PWD": values["pwd"], "timeout": 15}:
             raise RuntimeError("política ODBC incompatível")
-        return connection
+        conn = Connection(values)
+        connections.append(conn)
+        return conn
 
     pyodbc = SimpleNamespace(connect=connect)
     original_write = storage.write_private_snapshot
 
     def write_after_close(*args, **kwargs):
-        if not connection.rolled_back or not connection.closed:
+        if len(connections) != 2 or not all(c.rolled_back and c.closed for c in connections):
             raise RuntimeError("fechamento ausente")
         return original_write(*args, **kwargs)
 

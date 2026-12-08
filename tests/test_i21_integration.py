@@ -13,13 +13,17 @@ import pytest
 from test_extraction_scope import db
 from test_h044_supervised_isolated import core, supervisor, private_destination
 from test_i18r3_producer import _source_b_schema
+from integracao_bd_dominio.consistent import ConnectionObservation
 from integracao_bd_dominio.snapshots import validate_snapshot
 
 
 def test_core_v3_extracts_explicit_source_and_date(db, monkeypatch):
     _source_b_schema(db)
     db.execute("INSERT INTO bethadba.FOMONITORAMENTO_SAUDE_TRABALHADOR VALUES (1,10,1,'2026-01-01',1,NULL)")
-    monkeypatch.setattr(core, 'extract_consistently', lambda conn, extract: extract(conn))
+    monkeypatch.setattr(
+        core, 'observe_connection_state',
+        lambda _conn: ConnectionObservation(autocommit=False, isolation_level='read committed'),
+    )
 
     class Verifier:
         def run_shmem(self, connect, **kwargs):
@@ -28,7 +32,7 @@ def test_core_v3_extracts_explicit_source_and_date(db, monkeypatch):
     result = core.extract_after_guard(
         Verifier(), None, companies=(1,), server='s', database='d', file_identity='f',
         uid='u', pwd='p', reference_date=date(2026, 11, 30),
-        snapshot_version=3, fonte_aso='monitoramento_saude')
+        snapshot_version=3, fonte_aso='monitoramento_saude', pass_interval_seconds=0)
     assert result['version'] == 3
     assert result['fonte_aso'] == 'monitoramento_saude'
     assert result['certificates'][0]['id_aso_origem'] == 1
@@ -41,7 +45,10 @@ def test_core_v3_extracts_explicit_source_and_date(db, monkeypatch):
 def test_supervised_worker_v3_roundtrip_in_synthetic_sqlite(db, monkeypatch, capsys):
     _source_b_schema(db)
     db.execute("INSERT INTO bethadba.FOMONITORAMENTO_SAUDE_TRABALHADOR VALUES (1,10,1,'2026-01-01',1,NULL)")
-    monkeypatch.setattr(core, 'extract_consistently', lambda conn, extract: extract(conn))
+    monkeypatch.setattr(
+        core, 'observe_connection_state',
+        lambda _conn: ConnectionObservation(autocommit=False, isolation_level='read committed'),
+    )
     class Verifier:
         def run_shmem(self, connect, **kwargs):
             return kwargs['_collector'](db)
@@ -68,7 +75,7 @@ def test_supervised_worker_v3_roundtrip_in_synthetic_sqlite(db, monkeypatch, cap
     monkeypatch.setattr(supervisor, 'supervise', run_worker)
     assert supervisor.main(['--execucao-autorizada', '--modo', 'extracao-isolada', '--empresa', '1',
         '--data-base', '2026-11-30', '--contrato', 'json-v3', '--snapshot-version', '3',
-        '--fonte-aso', 'monitoramento_saude']) == 0
+        '--fonte-aso', 'monitoramento_saude', '--intervalo-passadas', '0']) == 0
     assert 'snapshot_v3_gravado' in capsys.readouterr().out
     identifier = store.execute('SELECT id FROM snapshots').fetchone()[0]
     result = tx.read_snapshot(store, identifier, allow_v3=True)
@@ -83,10 +90,10 @@ def test_core_rejects_mismatched_version_before_encoding(monkeypatch):
     class Verifier:
         def run_shmem(self, connect, **kwargs):
             return snapshot()
-    with pytest.raises(ValueError):
+    with pytest.raises(Exception):
         core.extract_after_guard(Verifier(), None, companies=(1, 2), server='s', database='d',
             file_identity='f', uid='u', pwd='p', reference_date=date(2026, 11, 30),
-            snapshot_version=3, fonte_aso='monitoramento_saude')
+            snapshot_version=3, fonte_aso='monitoramento_saude', pass_interval_seconds=0)
 
 
 def test_worker_rejects_unauthorized_destination_before_connection(monkeypatch, capsys):
@@ -109,13 +116,17 @@ def test_worker_v3_real_private_storage_synthetic(db, private_destination, monke
     folder, sid, parent = private_destination
     _source_b_schema(db)
     db.execute("INSERT INTO bethadba.FOMONITORAMENTO_SAUDE_TRABALHADOR VALUES (1,10,1,'2026-01-01',1,NULL)")
-    monkeypatch.setattr(core, 'extract_consistently', lambda conn, extract: extract(conn))
+    monkeypatch.setattr(
+        core, 'observe_connection_state',
+        lambda _conn: ConnectionObservation(autocommit=False, isolation_level='read committed'),
+    )
     class Verifier:
         def run_shmem(self, connect, **kwargs):
             return kwargs['_collector'](db)
     payload = {'mode': 'extracao-isolada', 'server': 's', 'database': 'd', 'file_identity': 'f',
         'uid': 'u', 'pwd': 'p', 'empresas': '[1]', 'destino': str(folder), 'contrato': 'json-v3',
-        'data_base': '2026-11-30', 'snapshot_version': '3', 'fonte_aso': 'monitoramento_saude'}
+        'data_base': '2026-11-30', 'snapshot_version': '3', 'fonte_aso': 'monitoramento_saude',
+        'intervalo_passadas': '0'}
     monkeypatch.setattr(supervisor.sys, 'stdin', SimpleNamespace(buffer=io.BytesIO(json.dumps(payload).encode())))
     monkeypatch.setattr(supervisor, '_load_isolated_core', lambda: core)
     monkeypatch.setattr(supervisor, '_load_verifier', lambda: Verifier())

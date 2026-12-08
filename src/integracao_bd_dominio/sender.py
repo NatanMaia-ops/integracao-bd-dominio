@@ -6,7 +6,7 @@ from datetime import date
 from pathlib import Path
 
 from integracao_bd_dominio.config import RemoteDatabaseConfig, executable_extraction_scope, extraction_companies_from_env
-from integracao_bd_dominio.consistent import extract_consistently
+from integracao_bd_dominio.consistent import extract_double_read
 from integracao_bd_dominio.database import open_remote_connection
 from integracao_bd_dominio.extractor import extract_snapshot
 from integracao_bd_dominio.report_rules import validate_full_aso_mode
@@ -124,9 +124,7 @@ def run_sender(
             raise ValueError("Fonte de ASO divergente")
         if {row["codi_emp"] for row in snapshot["companies"]} != set(scope):
             raise ValueError("Snapshot incompatível com escopo aprovado")
-    connection_context = open_remote_connection(
-        settings.database, connect_fn=connect_fn
-    )
+    open_remote_connection(settings.database, connect_fn=connect_fn)
     if transport is None:
         transport = SFTPTransport(
             host=settings.sftp_host,
@@ -138,11 +136,13 @@ def run_sender(
             allow_v3=settings.snapshot_version == 3,
         )
     return run_daily_sender(
-        lambda: connection_context,
+        lambda: open_remote_connection(settings.database, connect_fn=connect_fn),
         transport,
         settings.output_directory,
-        extract=lambda connection: extract_consistently(
-            connection, extract=extract_fn
+        extract=lambda _connection: extract_double_read(
+            lambda: open_remote_connection(settings.database, connect_fn=connect_fn),
+            extract=extract_fn,
+            allow_v3=settings.snapshot_version == 3,
         ),
         expected_snapshot_version=settings.snapshot_version,
         snapshot_guard=check_scope,

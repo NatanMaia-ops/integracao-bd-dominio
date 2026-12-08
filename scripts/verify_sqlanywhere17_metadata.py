@@ -188,8 +188,12 @@ def run(connect, *, server, database, host, port, ca, ca_sha256, certificate, fi
     parameters = (f"DRIVER={{SQL Anywhere 17}};ServerName={server};DatabaseName={database};"
                   f"LINKS=TCPIP(HOST={host};PORT={port};DoBroadcast=NONE;VERIFY=YES;TO=10);"
                   f"ENC=TLS(TRUSTED_CERTIFICATE={ca};CERTIFICATE_NAME={certificate};MIN_TLS_VERSION=1.2);ASTART=NO")
-    connection = connect(parameters, UID=uid, PWD=pwd, timeout=15, autocommit=False)
+    connection = connect(parameters, UID=uid, PWD=pwd, timeout=15)
+    autocommit = None
     try:
+        autocommit = connection.autocommit
+        if type(autocommit) is not bool:
+            raise ValueError("autocommit indeterminado")
         connection.timeout = STATEMENT_TIMEOUT
         if connection.timeout != STATEMENT_TIMEOUT:
             raise ValueError("limite não confirmado")
@@ -206,7 +210,8 @@ def run(connect, *, server, database, host, port, ca, ca_sha256, certificate, fi
         return collect(connection)
     finally:
         try:
-            connection.rollback()
+            if autocommit is False:
+                connection.rollback()
         finally:
             connection.close()
 
@@ -244,32 +249,13 @@ def run_shmem(connect, *, server, database, file_identity, uid, pwd, _collector=
         raise
     except Exception:
         raise ShmemFailure("preparacao_inicial_falhou") from None
-    connection = connect(parameters, UID=uid, PWD=pwd, timeout=15, autocommit=False)
-    failure, cleanup, stage = None, [], "limite_instrucao_falhou"
+    connection = connect(parameters, UID=uid, PWD=pwd, timeout=15)
+    autocommit = None
+    failure, cleanup, stage = None, [], "autocommit_indeterminado"
     try:
-        cursor = connection.cursor()
-        try:
-            cursor.execute("SET TEMPORARY OPTION request_timeout = 15")
-        finally:
-            try:
-                cursor.close()
-            except Exception:
-                cleanup.append("fechamento_cursor_falhou")
-        if cleanup:
-            raise ShmemFailure("limpeza_falhou")
-        cursor = connection.cursor()
-        try:
-            cursor.execute("SELECT CONNECTION_PROPERTY('request_timeout')")
-            timeout_row = cursor.fetchone()
-            if timeout_row is None or len(timeout_row) != 1 or str(timeout_row[0]) != "15":
-                raise ValueError("limite não confirmado")
-        finally:
-            try:
-                cursor.close()
-            except Exception:
-                cleanup.append("fechamento_cursor_falhou")
-        if cleanup:
-            raise ShmemFailure("limpeza_falhou")
+        autocommit = connection.autocommit
+        if type(autocommit) is not bool:
+            raise ShmemFailure("autocommit_indeterminado")
         stage = "consulta_propriedades_falhou"
         cursor = connection.cursor()
         try:
@@ -296,11 +282,20 @@ def run_shmem(connect, *, server, database, file_identity, uid, pwd, _collector=
         result = collect(connection) if _collector is None else _collector(connection)
     except ShmemFailure as error:
         failure = error.code
-    except Exception:
-        failure = stage
+        cleanup.extend(error.cleanup)
+    except Exception as error:
+        code = getattr(error, "code", None)
+        error_cleanup = getattr(error, "cleanup", ())
+        if type(code) is str and code:
+            failure = code
+            if isinstance(error_cleanup, tuple):
+                cleanup.extend(error_cleanup)
+        else:
+            failure = stage
     finally:
         try:
-            connection.rollback()
+            if autocommit is False:
+                connection.rollback()
         except Exception:
             cleanup.append("rollback_falhou")
         finally:
@@ -309,7 +304,7 @@ def run_shmem(connect, *, server, database, file_identity, uid, pwd, _collector=
             except Exception:
                 cleanup.append("fechamento_conexao_falhou")
     if failure or cleanup:
-        raise ShmemFailure(failure or "limpeza_falhou", cleanup) from None
+        raise ShmemFailure(failure or "limpeza_falhou", tuple(dict.fromkeys(cleanup))) from None
     return result
 
 

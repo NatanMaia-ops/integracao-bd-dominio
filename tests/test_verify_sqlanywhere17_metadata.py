@@ -55,6 +55,9 @@ class Cursor:
             self.connection.events.append("read")
             self.is_timeout = True
             return self
+        if sql == "SELECT CONNECTION_PROPERTY('isolation_level')":
+            self.is_isolation = True
+            return self
         assert sql in ("SELECT PROPERTY('Name'), DB_PROPERTY('Name'), DB_PROPERTY('File'), CONNECTION_PROPERTY('Encryption')",
                        "SELECT PROPERTY('Name'), DB_PROPERTY('Name'), DB_PROPERTY('File'), CURRENT USER, CONNECTION_PROPERTY('CommNetworkLink')")
         self.connection.identity_calls += 1
@@ -63,6 +66,8 @@ class Cursor:
     def fetchone(self):
         if getattr(self, "is_timeout", False):
             return self.connection.timeout_row
+        if getattr(self, "is_isolation", False):
+            return (self.connection.isolation_level,)
         return self.connection.identity
 
     def fetchmany(self, size):
@@ -87,6 +92,8 @@ class Connection:
         self.cursors = []
         self.timeout = 0
         self.timeout_row = ("15",)
+        self.autocommit = False
+        self.isolation_level = "read committed"
         self.events = []
         self.rolled_back = self.closed = False
 
@@ -224,8 +231,9 @@ def test_shmem_exclusive_and_closes(local_args):
     string, options = calls[0]
     assert string == "DRIVER={SQL Anywhere 17};ServerName=engine;DatabaseName=banco;LINKS=ShMem;ASTART=NO"
     assert all(x not in string.lower() for x in ("tcp", "dsn", "host", "port", "fixture_secret"))
-    assert options["PWD"] == "fixture_secret" and connection.rolled_back and connection.closed
-    assert connection.events == ["set", "read"]
+    assert options["PWD"] == "fixture_secret" and "autocommit" not in options
+    assert connection.rolled_back and connection.closed
+    assert connection.events == []
     assert all(cursor.closed for cursor in connection.cursors)
 
 
@@ -242,7 +250,7 @@ def test_shmem_invalid_identity_never_collects(local_args, identity):
     connection.identity = identity
     with pytest.raises(ValueError):
         module.run_shmem(lambda *_a, **_kw: connection, **local_args)
-    assert len(connection.cursors) == 3 and connection.closed and connection.rolled_back
+    assert len(connection.cursors) == 1 and connection.closed and connection.rolled_back
 
 
 def test_shmem_inherited_connection_rejected_before_connect(local_args, monkeypatch):
@@ -261,39 +269,29 @@ def test_shmem_property_unavailable_closes_and_does_not_collect(local_args, monk
     monkeypatch.setattr(Cursor, "execute", unavailable)
     with pytest.raises(module.ShmemFailure, match="consulta_propriedades_falhou"):
         module.run_shmem(lambda *_a, **_kw: connection, **local_args)
-    assert len(connection.cursors) == 3 and all(c.closed for c in connection.cursors)
+    assert len(connection.cursors) == 1 and all(c.closed for c in connection.cursors)
     assert connection.closed and connection.rolled_back
 
 
-@pytest.mark.parametrize("failure", ["set", "read", "fetch", "empty", "wrong", "close"])
-def test_shmem_timeout_setup_fails_closed(local_args, monkeypatch, failure):
+@pytest.mark.parametrize("autocommit_value", [None, "false", 0])
+def test_shmem_autocommit_indeterminate_fails_closed_without_set_option(local_args, autocommit_value):
     connection = Connection()
-    original_execute, original_fetch, original_close = Cursor.execute, Cursor.fetchone, Cursor.close
-    def execute(self, sql):
-        if (failure == "set" and sql.startswith("SET TEMPORARY")) or (failure == "read" and sql.startswith("SELECT CONNECTION_PROPERTY")):
-            raise RuntimeError("fixture_secret")
-        return original_execute(self, sql)
-    def fetch(self):
-        if getattr(self, "is_timeout", False):
-            if failure == "fetch":
-                raise RuntimeError("fixture_secret")
-            if failure == "empty":
-                return None
-            if failure == "wrong":
-                return ("0",)
-        return original_fetch(self)
-    def close(self):
-        if failure == "close":
-            raise RuntimeError("fixture_secret")
-        return original_close(self)
-    monkeypatch.setattr(Cursor, "execute", execute)
-    monkeypatch.setattr(Cursor, "fetchone", fetch)
-    monkeypatch.setattr(Cursor, "close", close)
+    connection.identity = ("engine", "banco", r"C:\dados\base.db", "EXTERNO", "SharedMemory")
+    connection.autocommit = autocommit_value
     with pytest.raises(module.ShmemFailure) as error:
         module.run_shmem(lambda *_a, **_kw: connection, **local_args)
-    assert error.value.code == ("limpeza_falhou" if failure == "close" else "limite_instrucao_falhou")
-    assert connection.identity_calls == 0 and connection.closed and connection.rolled_back
-    assert "fixture_secret" not in repr(error.value)
+    assert error.value.code == "autocommit_indeterminado"
+    assert connection.identity_calls == 0 and connection.events == []
+    assert connection.closed and not connection.rolled_back
+
+
+def test_shmem_autocommit_true_preserves_default_and_skips_rollback(local_args):
+    connection = Connection()
+    connection.identity = ("engine", "banco", r"C:\dados\base.db", "EXTERNO", "SharedMemory")
+    connection.autocommit = True
+    module.run_shmem(lambda *_a, **_kw: connection, **local_args)
+    assert connection.events == []
+    assert connection.closed and not connection.rolled_back
 
 
 @pytest.mark.parametrize("identity, code", [

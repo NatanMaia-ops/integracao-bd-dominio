@@ -14,6 +14,7 @@ from uuid import uuid4
 import pytest
 from fastapi.testclient import TestClient
 
+from integracao_bd_dominio.consistent import ConnectionObservation
 from integracao_bd_dominio.snapshots import import_snapshot, load_snapshot
 from integracao_bd_dominio.stored_data import StoredSource
 from integracao_bd_dominio.web import create_app
@@ -39,7 +40,10 @@ def test_supervised_snapshot_to_application_reports(db, private_destination, tmp
         db.execute("INSERT INTO bethadba.FOAFASTAMENTOS VALUES (?,?,?,'2025-01-01',NULL)", (company, person, status))
         db.execute("INSERT INTO bethadba.FOFERIAS_AQUISITIVOS VALUES (?,?,1,'2025-01-01','2025-12-31',?,30,5,0,'X')", (company, person, (today + timedelta(days=20)).isoformat()))
         db.execute("INSERT INTO bethadba.FOMONITORAMENTO_SAUDE_TRABALHADOR VALUES (?,?,1,'2025-01-01',1,?)", (company, person, None if expiration is None else (today + timedelta(days=expiration)).isoformat()))
-    monkeypatch.setattr(core, 'extract_consistently', lambda conn, extract: extract(conn))
+    monkeypatch.setattr(
+        core, 'observe_connection_state',
+        lambda _conn: ConnectionObservation(autocommit=False, isolation_level='read committed'),
+    )
     class Verifier:
         def run_shmem(self, connect, **kwargs):
             return kwargs['_collector'](db)
@@ -57,7 +61,8 @@ def test_supervised_snapshot_to_application_reports(db, private_destination, tmp
         return {'motivo': 'concluido', 'exit_code': code, 'output': output.getvalue().encode()}
     monkeypatch.setattr(supervisor, 'supervise', run_worker)
     assert supervisor.main(['--execucao-autorizada', '--modo', 'extracao-isolada', '--empresa', '1', '--empresa', '2',
-        '--data-base', today.isoformat(), '--contrato', 'json-v3', '--snapshot-version', '3', '--fonte-aso', 'monitoramento_saude']) == 0
+        '--data-base', today.isoformat(), '--contrato', 'json-v3', '--snapshot-version', '3', '--fonte-aso', 'monitoramento_saude',
+        '--intervalo-passadas', '0']) == 0
     assert 'snapshot_v3_gravado' in capsys.readouterr().out
     storage = supervisor._load_private_sqlite()
     with sqlite3.connect(folder / 'homologacao.sqlite') as connection:

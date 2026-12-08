@@ -219,47 +219,67 @@ def _extract_snapshot_for_scope(
         "snapshot_id": str(uuid4()),
         "version": version,
         "generated_at": datetime.now(UTC).isoformat(),
-        "companies": [
-            {"codi_emp": row["codi_emp"], "nome_emp": row["nome_emp"]}
-            for row in company_rows
-        ],
-        "employees": [
-            {
-                "codi_emp": row["codi_emp"],
-                "i_empregados": row["i_empregados"],
-                "i_filiais": row["i_filiais"],
-                "nome": row["funcionario_nome"],
-                "situacao_funcional": _employee_status(row, classify_employee, version),
-            }
-            for row in employee_rows
-        ],
-        "vacations": [
-            {
-                "codi_emp": row["codi_emp"],
-                "i_empregados": row["i_empregados"],
-                "i_ferias_aquisitivos": row["i_ferias_aquisitivos"],
-                "data_inicio": _date(row["data_inicio"]),
-                "data_fim": _date(row["data_fim"]),
-                "limite_para_gozo": _date(row["limite_para_gozo"]),
-                "situacao": row["situacao"],
-                "dias_direito": _number(row["dias_direito"]),
-                "dias_gozados": _number(row["dias_gozados"]),
-                "dias_abono": _number(row["dias_abono"]),
-            }
-            for row in vacation_rows
-        ],
-        "certificates": [
-            {
-                "codi_emp": row["codi_emp"],
-                "i_empregados": row["i_empregados"],
-                **({"fonte_aso": fonte_aso, "id_aso_origem": row["id_aso_origem"]} if version == 3
-                   else {"i_atestado_ocupacional": row["i_atestado_ocupacional"]}),
-                "data": _date(row["data"]),
-                "tipo": row["tipo"],
-                "data_vencimento": _date(row["data_vencimento"]),
-            }
-            for row in certificate_rows
-        ],
+        "companies": sorted(
+            [
+                {"codi_emp": row["codi_emp"], "nome_emp": row["nome_emp"]}
+                for row in company_rows
+            ],
+            key=lambda row: (row["codi_emp"],),
+        ),
+        "employees": sorted(
+            [
+                {
+                    "codi_emp": row["codi_emp"],
+                    "i_empregados": row["i_empregados"],
+                    "i_filiais": row["i_filiais"],
+                    "nome": row["funcionario_nome"],
+                    "situacao_funcional": _employee_status(row, classify_employee, version),
+                }
+                for row in employee_rows
+            ],
+            key=lambda row: (row["codi_emp"], row["i_empregados"]),
+        ),
+        "vacations": sorted(
+            [
+                {
+                    "codi_emp": row["codi_emp"],
+                    "i_empregados": row["i_empregados"],
+                    "i_ferias_aquisitivos": row["i_ferias_aquisitivos"],
+                    "data_inicio": _date(row["data_inicio"]),
+                    "data_fim": _date(row["data_fim"]),
+                    "limite_para_gozo": _date(row["limite_para_gozo"]),
+                    "situacao": row["situacao"],
+                    "dias_direito": _number(row["dias_direito"]),
+                    "dias_gozados": _number(row["dias_gozados"]),
+                    "dias_abono": _number(row["dias_abono"]),
+                }
+                for row in vacation_rows
+            ],
+            key=lambda row: (
+                row["codi_emp"],
+                row["i_empregados"],
+                row["i_ferias_aquisitivos"],
+            ),
+        ),
+        "certificates": sorted(
+            [
+                {
+                    "codi_emp": row["codi_emp"],
+                    "i_empregados": row["i_empregados"],
+                    **({"fonte_aso": fonte_aso, "id_aso_origem": row["id_aso_origem"]} if version == 3
+                       else {"i_atestado_ocupacional": row["i_atestado_ocupacional"]}),
+                    "data": _date(row["data"]),
+                    "tipo": row["tipo"],
+                    "data_vencimento": _date(row["data_vencimento"]),
+                }
+                for row in certificate_rows
+            ],
+            key=(
+                (lambda row: (row["codi_emp"], row["i_empregados"], row["fonte_aso"], row["id_aso_origem"]))
+                if version == 3
+                else (lambda row: (row["codi_emp"], row["i_empregados"], row["i_atestado_ocupacional"]))
+            ),
+        ),
     }
     if version == 3:
         snapshot["fonte_aso"] = fonte_aso
@@ -267,9 +287,11 @@ def _extract_snapshot_for_scope(
     return validate_snapshot(snapshot)
 
 
-def _extract_all_consistently_for_lab(connection, *, reference_date=None, snapshot_version=None):
-    """Somente laboratório: não oferece prova persistida para envio ou reenvio."""
-    from integracao_bd_dominio.consistent import extract_consistently
+def _extract_all_consistently_for_lab(
+    connection_factory, *, reference_date=None, snapshot_version=None, pass_interval_seconds=0.0,
+):
+    """Somente laboratório: estabilidade observada por dupla leitura, sem prova para envio."""
+    from integracao_bd_dominio.consistent import extract_double_read
 
     if extraction_scope_from_env().mode != "all":
         raise ValueError("Modo all explícito é obrigatório")
@@ -285,7 +307,12 @@ def _extract_all_consistently_for_lab(connection, *, reference_date=None, snapsh
             raise ValueError("Catálogo de empresas divergente durante extração")
         return snapshot
 
-    return extract_consistently(connection, extract=collect)
+    return extract_double_read(
+        connection_factory,
+        extract=collect,
+        pass_interval_seconds=pass_interval_seconds,
+        allow_v3=(snapshot_version == 3),
+    )
 
 
 def write_snapshot(snapshot, output_directory, *, allow_v3=False):
