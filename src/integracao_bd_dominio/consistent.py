@@ -14,7 +14,7 @@ import json
 import math
 import time
 from collections.abc import Callable
-from contextlib import AbstractContextManager, ExitStack
+from contextlib import ExitStack, _GeneratorContextManager
 from dataclasses import dataclass
 from typing import Any, NoReturn
 
@@ -298,7 +298,7 @@ def extract_double_read(
         managed_context = False
         try:
             resource = connection_factory()
-            if isinstance(resource, AbstractContextManager):
+            if isinstance(resource, _GeneratorContextManager):
                 managed_context = True
                 connection = stack.enter_context(resource)
             else:
