@@ -44,5 +44,12 @@ def test_tls_fixture_permissions(tmp_path):
     os.chmod(cert, 0o644)
     os.chmod(key, 0o600)
 
-    assert stat.S_IMODE(cert.stat().st_mode) == 0o644
-    assert stat.S_IMODE(key.stat().st_mode) == 0o600
+    if os.name == "nt":
+        assert stat.S_IMODE(cert.stat().st_mode) & (stat.S_IREAD | stat.S_IWRITE) == (stat.S_IREAD | stat.S_IWRITE)
+        assert stat.S_IMODE(key.stat().st_mode) & (stat.S_IREAD | stat.S_IWRITE) == (stat.S_IREAD | stat.S_IWRITE)
+        os.chmod(key, stat.S_IREAD)
+        assert not (stat.S_IMODE(key.stat().st_mode) & stat.S_IWRITE)
+        os.chmod(key, stat.S_IWRITE)
+    else:
+        assert stat.S_IMODE(cert.stat().st_mode) == 0o644
+        assert stat.S_IMODE(key.stat().st_mode) == 0o600

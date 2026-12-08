@@ -248,7 +248,7 @@ def test_cli_requires_explicit_image_and_image_id():
     assert e2.value.code == 2
 
 
-def test_synthetic_installers_preserve_operational_apply_refusal(tmp_path):
+def test_synthetic_installers_preserve_operational_apply_refusal(tmp_path, monkeypatch):
     root, _, names, session = _setup_prepared_workspace(tmp_path)
     docker = FakeDocker(names, session)
     with pytest.raises(ValueError, match="OPERATIONAL_SYNTHETIC_GATE_REFUSED"):
@@ -258,6 +258,8 @@ def test_synthetic_installers_preserve_operational_apply_refusal(tmp_path):
             image=IMAGE, image_id=IMAGE_ID, proxy_network=NETWORK,
             trusted_proxy_ip=TRUSTED_IP, admin_login=ADMIN_LOGIN,
         )
+    (tmp_path / "artifacts").mkdir(mode=0o700, exist_ok=True)
+    monkeypatch.setattr(install_fresh, "__file__", str(tmp_path / "scripts" / "i263_install_fresh.py"))
     with pytest.raises(ValueError):
         install_fresh.main([
             "--operational-prefix", PREFIX, "--authorized-operational-prefix", PREFIX,
