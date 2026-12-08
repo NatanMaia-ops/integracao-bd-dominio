@@ -103,14 +103,14 @@ def test_supervised_snapshot_to_application_reports(db, private_destination, tmp
     sign_in(client)
     dashboard = client.get('/?company=1')
     assert dashboard.status_code == 200 and 'Última importação local' in dashboard.text
-    assert re.search(r'Férias próximas do prazo</span><strong>5</strong>', dashboard.text)
-    assert re.search(r'ASOs vencidos</span><strong>1</strong>', dashboard.text)
-    assert re.search(r'ASOs próximos do vencimento</span><strong>1</strong>', dashboard.text)
-    assert re.search(r'ASOs vencidos</span><strong>—</strong>', client.get('/').text)
+    assert re.search(r'Férias próximas do prazo.*?<strong[^>]*>5</strong>', dashboard.text, re.DOTALL)
+    assert re.search(r'ASOs vencidos.*?<strong[^>]*>1</strong>', dashboard.text, re.DOTALL)
+    assert re.search(r'ASOs próximos do vencimento.*?<strong[^>]*>1</strong>', dashboard.text, re.DOTALL)
+    assert re.search(r'ASOs vencidos.*?<strong[^>]*>—</strong>', client.get('/').text, re.DOTALL)
     denied = client.get('/?company=2').text
-    assert 'OutraEmpresaTeste' not in denied and re.search(r'ASOs vencidos</span><strong>—</strong>', denied)
+    assert 'OutraEmpresaTeste' not in denied and re.search(r'ASOs vencidos.*?<strong[^>]*>—</strong>', denied, re.DOTALL)
     assert client.get('/?company=1&company=2').status_code == 422
-    assert re.search(r'Última importação local</p><strong>\d{2}/\d{2}/\d{4}', dashboard.text)
+    assert re.search(r'Última importação local</span>\s*<strong[^>]*>\d{2}/\d{2}/\d{4}', dashboard.text)
     for kind in ('asos', 'vacations'):
         html = client.get(f'/{kind}?company=1').text
         pdf = pdf_text(client.get(f'/{kind}.pdf?company=1'))

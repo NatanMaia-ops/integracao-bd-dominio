@@ -25,7 +25,7 @@ def test_imported_snapshot_dashboard_and_pdfs(monkeypatch, tmp_path):
     sign_in(client)
     page = client.get('/?company=1')
     assert page.status_code == 200
-    assert re.search(r'Última importação local</p><strong>\d{2}/\d{2}/\d{4}', page.text)
+    assert re.search(r'Última importação local</span>\s*<strong[^>]*>\d{2}/\d{2}/\d{4}', page.text)
     assert 'ASOs vencidos' in page.text
     for route in ('vacations', 'asos'):
         page = client.get('/' + route, params={'company': 1})
