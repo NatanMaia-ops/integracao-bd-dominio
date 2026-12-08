@@ -123,9 +123,12 @@ def test_worker_sql_cleanup_before_sqlite(private_dir, tmp_path, monkeypatch, ca
     folder, sid = private_dir
     connection = Connection()
     connection.identity = ('engine', 'banco', r'C:\dados\base.db', 'EXTERNO', 'SharedMemory')
-    _prepare_worker(monkeypatch, connection, destination=folder)
+    second_connection = Connection()
+    second_connection.identity = ('engine', 'banco', r'C:\dados\base.db', 'EXTERNO', 'SharedMemory')
+    _prepare_worker(monkeypatch, [connection, second_connection], destination=folder)
     assert supervisor._worker() == 0
     assert connection.rolled_back and connection.closed
+    assert second_connection.rolled_back and second_connection.closed
     assert 'fixture_secret' not in capsys.readouterr().out
     assert store.read_private_snapshot(folder, snapshot()['snapshot_id'], operator_sid=sid,
                                        operational_dirs=[tmp_path / 'operacional']) == snapshot()

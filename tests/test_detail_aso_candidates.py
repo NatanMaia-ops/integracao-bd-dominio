@@ -263,7 +263,7 @@ def test_worker_uses_shmem_guard_and_cleanup(monkeypatch, capsys, scenario):
             raise RuntimeError('segredo_sintetico')
         catalog.close = fail_catalog_close
     base_cursor = connection.cursor
-    connection.cursor = lambda: base_cursor() if len(connection.cursors) < 3 else catalog
+    connection.cursor = lambda: base_cursor() if len(connection.cursors) < 1 else catalog
     calls = []
     def rollback():
         calls.append('rollback')

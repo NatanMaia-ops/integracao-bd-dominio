@@ -41,7 +41,7 @@ def test_worker_reports_only_safe_state_and_cleans_up(monkeypatch, capsys):
     original_cursor = c.cursor
     sql_cursor = Mock()
     sql_cursor.execute.side_effect = OdbcError('42000', 'senha_sintetica (-123)')
-    c.cursor = lambda: original_cursor() if len(c.cursors) < 3 else sql_cursor
+    c.cursor = lambda: original_cursor() if len(c.cursors) < 1 else sql_cursor
     payload = {'mode': 'diagnosticar-fontes-aso', 'server': 'engine', 'database': 'db',
                'file_identity': r'C:\dados\base.db', 'uid': 'EXTERNO', 'pwd': 'senha_sintetica',
                'empresa': '6', 'data_base': '2026-11-30'}

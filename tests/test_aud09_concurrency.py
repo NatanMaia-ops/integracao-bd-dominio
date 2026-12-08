@@ -188,6 +188,7 @@ Event().wait()
 @pytest.mark.parametrize("filename", [r"C:\wrong\contabil.db", PREVIOUS_LAB_FILE, P1_FILE])
 def test_session_failure_never_configures_snapshot_or_writes(filename):
     reader, writer = MagicMock(), MagicMock()
+    reader.autocommit = False
     reader.cursor.return_value.fetchone.return_value = (
         EXPECTED_SERVER,
         EXPECTED_DATABASE,
@@ -287,6 +288,7 @@ def simulate(
     committed = deepcopy(lab.V0)
     pending = None
     reader, writer = MagicMock(), MagicMock()
+    reader.autocommit = False
     pinned = None
     company_reads = 0
     writes = 0
@@ -454,7 +456,7 @@ def test_real_extractor_and_deterministic_commit_order_using_fake_sessions():
 @pytest.mark.parametrize("position", [4, 5])
 def test_last_update_failure_rolls_back_pending_writes(position, failure):
     reader, writer, events = simulate(write_failure=(position, failure))
-    with pytest.raises(RuntimeError, match="consultas de dados"):
+    with pytest.raises(RuntimeError, match="passada 1"):
         exercise(reader, writer)
     assert sum(isinstance(event, tuple) for event in events) == position
     assert writer.commit.call_count == (position == 5)
@@ -477,7 +479,7 @@ def test_aborted_update_rollback_failure_does_not_pass():
 @pytest.mark.parametrize("failure", ["duplicate", "malformed", "limit", "close"])
 def test_invalid_first_query_never_writes(failure):
     reader, writer, events = simulate(first_query_failure=failure)
-    with pytest.raises(RuntimeError, match="consultas de dados"):
+    with pytest.raises(RuntimeError, match="passada 1"):
         exercise(reader, writer)
     assert not any(isinstance(event, tuple) for event in events)
     writer.commit.assert_not_called()
@@ -518,7 +520,7 @@ def test_barrier_expiration_before_commit_rolls_back_without_confirmation(monkey
     monkeypatch.setattr(
         lab, "monotonic", MagicMock(side_effect=[0, lab.BARRIER_SECONDS])
     )
-    with pytest.raises(RuntimeError, match="consultas de dados"):
+    with pytest.raises(RuntimeError, match="passada 1"):
         exercise(reader, writer)
     writer.commit.assert_not_called()
     assert "writer rollback" in events

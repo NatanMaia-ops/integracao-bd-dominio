@@ -185,7 +185,7 @@ def test_worker_guard(monkeypatch, capsys, scenario):
     if scenario == 'protocol': connection.identity = ('engine','db',r'C:\dados\base.db','EXTERNO','TCPIP')
     catalog = Catalog([('bethadba','EXAME_SINTETICO','VIEW')])
     base_cursor = connection.cursor
-    connection.cursor = lambda: base_cursor() if len(connection.cursors) < 3 else catalog
+    connection.cursor = lambda: base_cursor() if len(connection.cursors) < 1 else catalog
     cleanup = []
     def rollback():
         cleanup.append('rollback')

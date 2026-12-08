@@ -36,7 +36,7 @@ def test_worker_reports_fixed_stage_without_exposing_driver_text(monkeypatch, ca
         functional_cursor.fetchmany.return_value = []
         functional_cursor.close.side_effect = RuntimeError('segredo_sql_sintetico')
     def cursor():
-        if len(connection.cursors) < 3: return initial()
+        if len(connection.cursors) < 1: return initial()
         if stage == 'cursor': raise RuntimeError('segredo_sql_sintetico')
         return functional_cursor
     connection.cursor = cursor

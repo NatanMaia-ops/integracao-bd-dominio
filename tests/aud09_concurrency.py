@@ -18,7 +18,10 @@ from lab_catalog import _worker_python
 from lab_supervisor import accept_child, observed_parent_pid, prepare_child
 
 from integracao_bd_dominio.config import SQL_ANYWHERE_DRIVER, DatabaseConfig
-from integracao_bd_dominio.consistent import extract_consistently
+from integracao_bd_dominio.consistent import (
+    DoubleReadInconclusiveError,
+    extract_double_read,
+)
 from integracao_bd_dominio.database import open_connection
 from integracao_bd_dominio.extractor import extract_snapshot
 from integracao_bd_dominio.snapshots import TABLES
@@ -65,6 +68,8 @@ SUCCESS_EVENTS = [
     "COMMIT_OK",
     "BARREIRA_FIM",
     "V0_APOS_COMMIT",
+    "ROLLBACK_READER_OK",
+    "ROLLBACK_READER_OK",
     "ROLLBACK_READER_OK",
     "ROLLBACK_READER_OK",
     "V1_NOVA_VISAO",
@@ -311,6 +316,26 @@ def _extract(connection, **options):
     )
 
 
+class _NonClosingReaderPass:
+    """Permite duas passadas independentes sobre a sessão fake sem fechamento prematuro."""
+
+    def __init__(self, connection):
+        self._connection = connection
+
+    @property
+    def autocommit(self):
+        return self._connection.autocommit
+
+    def cursor(self):
+        return self._connection.cursor()
+
+    def rollback(self):
+        return self._connection.rollback()
+
+    def close(self):
+        return None
+
+
 def _exercise(reader, writer, provisioning_id, emit):
     reader_id = _session(reader, READER, provisioning_id, emit)
     if _session(writer, WRITER, provisioning_id, emit) == reader_id:
@@ -342,9 +367,44 @@ def _exercise(reader, writer, provisioning_id, emit):
         emit("V0_APOS_COMMIT")
         return result
 
+    def _pass_factory(first_extract):
+        calls = 0
+
+        def factory():
+            nonlocal calls
+            calls += 1
+            return _NonClosingReaderPass(reader)
+
+        def extract_dispatch(connection):
+            if calls == 1:
+                return first_extract(connection)
+            return _extract(connection)
+
+        return factory, extract_dispatch
+
     try:
-        _expect(extract_consistently(reader, extract=commit_between_queries), V0)
-        _expect(extract_consistently(reader, extract=_extract), V1)
+        factory_1, dispatch_1 = _pass_factory(commit_between_queries)
+        try:
+            extract_double_read(
+                factory_1,
+                extract=dispatch_1,
+                pass_interval_seconds=0.0,
+            )
+        except DoubleReadInconclusiveError as error:
+            if error.code != "divergencia_dupla_leitura":
+                raise
+        else:
+            raise RuntimeError("AUD09: dupla leitura não detectou commit concorrente")
+
+        factory_2, dispatch_2 = _pass_factory(_extract)
+        _expect(
+            extract_double_read(
+                factory_2,
+                extract=dispatch_2,
+                pass_interval_seconds=0.0,
+            ),
+            V1,
+        )
         emit("V1_NOVA_VISAO")
 
         def abort_between_reads(connection):
@@ -357,8 +417,15 @@ def _exercise(reader, writer, provisioning_id, emit):
             emit("BARREIRA_ROLLBACK_FIM")
             return _extract(connection)
 
-        _expect(extract_consistently(reader, extract=abort_between_reads), V1)
-        _expect(extract_consistently(reader, extract=_extract), V1)
+        factory_3, dispatch_3 = _pass_factory(abort_between_reads)
+        _expect(
+            extract_double_read(
+                factory_3,
+                extract=dispatch_3,
+                pass_interval_seconds=0.0,
+            ),
+            V1,
+        )
         emit("ROLLBACK_V1")
     finally:
         writer.rollback()

@@ -316,7 +316,7 @@ def test_full_worker_runs_guard_then_catalog_without_functional_sql(monkeypatch,
     guard_cursor = connection.cursor
     catalog = Cursor()
     def cursor():
-        return guard_cursor() if len(connection.cursors) < 3 else catalog
+        return guard_cursor() if len(connection.cursors) < 1 else catalog
     connection.cursor = cursor
     payload = {'mode':'descobrir-metadados-aso', 'server':'engine', 'database':'db',
                'file_identity':r'C:\dados\base.db', 'uid':'EXTERNO', 'pwd':'credencial_sintetica'}

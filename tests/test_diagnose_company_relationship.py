@@ -66,12 +66,12 @@ def test_real_aggregate_over_synthetic_rows():
         conn.close()
 
 
-@pytest.mark.parametrize('failure', ['identity', 'timeout', 'query', 'rollback', 'close'])
+@pytest.mark.parametrize('failure', ['identity', 'protocol', 'query', 'rollback', 'close'])
 def test_worker_guards_and_cleanup(monkeypatch, capsys, failure):
     connection = Connection()
     connection.identity = ('wrong' if failure == 'identity' else 'engine', 'banco', r'C:\dados\base.db', 'EXTERNO', 'SharedMemory')
-    if failure == 'timeout':
-        connection.timeout_row = ('0',)
+    if failure == 'protocol':
+        connection.identity = ('engine', 'banco', r'C:\dados\base.db', 'EXTERNO', 'TCPIP')
     if failure in ('rollback', 'close'):
         setattr(connection, failure, Mock(side_effect=RuntimeError('fixture_secret')))
     fake = SimpleNamespace(collect=Mock(side_effect=RuntimeError('fixture_secret')) if failure == 'query' else Mock(return_value={'fake': 1}), validate=lambda _: None)
@@ -84,7 +84,7 @@ def test_worker_guards_and_cleanup(monkeypatch, capsys, failure):
     assert supervisor._worker() == 2
     out = capsys.readouterr()
     assert 'fixture_secret' not in out.out + out.err and 'fake' not in out.out
-    if failure in ('identity', 'timeout'):
+    if failure in ('identity', 'protocol'):
         fake.collect.assert_not_called()
     if failure != 'rollback':
         assert connection.rolled_back

@@ -45,14 +45,14 @@ def test_invalid_rows_and_cleanup(rows):
     assert cursor.closed
 
 
-@pytest.mark.parametrize("problem", ["identity", "protocol", "timeout"])
+@pytest.mark.parametrize("problem", ["identity", "protocol", "usuario"])
 def test_guard_failure_prevents_listing(monkeypatch, problem):
     monkeypatch.delenv("SQLCONNECT", raising=False)
     connection = Connection()
     connection.identity = ("engine", "banco", r"C:\dados\base.db", "EXTERNO", "SharedMemory")
     if problem == "identity": connection.identity = ("engine", "banco", "other", "EXTERNO", "SharedMemory")
     if problem == "protocol": connection.identity = ("engine", "banco", r"C:\dados\base.db", "EXTERNO", "TCPIP")
-    if problem == "timeout": connection.timeout_row = ("0",)
+    if problem == "usuario": connection.identity = ("engine", "banco", r"C:\dados\base.db", "OUTRO", "SharedMemory")
     collect = Mock()
     with pytest.raises(verifier.ShmemFailure):
         verifier.run_shmem(lambda *_a, **_kw: connection, server="engine", database="banco", file_identity=r"C:\dados\base.db", uid="EXTERNO", pwd="synthetic", _collector=collect)

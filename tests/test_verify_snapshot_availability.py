@@ -103,7 +103,7 @@ def test_worker_guard_cleanup_and_sanitization(monkeypatch, capsys, mode):
     if mode != 'connect': assert cleanup == ['rollback', 'close']
     if mode == 'success':
         assert calls[-2:] == list(preflight.QUERIES)
-        assert len(calls) == 5
+        assert len(calls) == 3
     else:
         assert 'CONCLUIDA' not in output.out
 

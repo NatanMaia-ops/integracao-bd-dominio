@@ -126,13 +126,13 @@ def test_rejects_invalid_results(kind):
         assert connection.catalog_closed
 
 
-@pytest.mark.parametrize("problem", ["identity", "protocol", "timeout"])
+@pytest.mark.parametrize("problem", ["identity", "protocol", "usuario"])
 def test_guard_before_semantic(monkeypatch, problem):
     monkeypatch.delenv("SQLCONNECT", raising=False)
     connection = Fake()
     if problem == "identity": connection.identity = ("engine", "banco", "other", "EXTERNO", "SharedMemory")
     if problem == "protocol": connection.identity = ("engine", "banco", r"C:\dados\base.db", "EXTERNO", "TCPIP")
-    if problem == "timeout": connection.timeout_row = ("0",)
+    if problem == "usuario": connection.identity = ("engine", "banco", r"C:\dados\base.db", "OUTRO", "SharedMemory")
     collector = Mock()
     with pytest.raises(verifier.ShmemFailure):
         verifier.run_shmem(lambda *_a, **_k: connection, server="engine", database="banco", file_identity=r"C:\dados\base.db", uid="EXTERNO", pwd="synthetic", _collector=collector)

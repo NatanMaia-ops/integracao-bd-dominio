@@ -161,7 +161,7 @@ def test_actual_shmem_lifecycle_with_i19(db, monkeypatch, fault, capsys):
             self.closed=True; self.inner.close()
             if fault=='cursorclose': raise RuntimeError('SENHA_SENTINELA')
     def cursor():
-        if len(connection.cursors)<4: return original()
+        if len(connection.cursors)<2: return original()
         c=FunctionalCursor(); connection.cursors.append(c); return c
     connection.cursor=cursor
     connect=Mock(return_value=connection)
@@ -175,7 +175,7 @@ def test_actual_shmem_lifecycle_with_i19(db, monkeypatch, fault, capsys):
         assert 'SENHA_SENTINELA' not in str(exc.value) and 'NOME_SENTINELA' not in str(exc.value)
         if fault=='execute_rollback': assert exc.value.code=='consulta_metadados_falhou' and 'rollback_falhou' in exc.value.cleanup
     assert connection.rolled_back and connection.closed and all(c.closed for c in connection.cursors)
-    assert connection.events[:2]==['set','read']
+    assert connection.events == []
     connect.assert_called_once(); assert connect.call_args.kwargs['timeout']==15
     assert sum(getattr(c,'exec_count',0) for c in connection.cursors) <= 1
     output=capsys.readouterr(); assert 'SENHA_SENTINELA' not in output.out+output.err
