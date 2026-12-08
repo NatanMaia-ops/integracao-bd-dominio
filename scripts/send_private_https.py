@@ -7,6 +7,10 @@ from pathlib import Path
 
 from integracao_bd_dominio import https_client
 from integracao_bd_dominio.config import executable_extraction_scope
+from integracao_bd_dominio.https_client import (
+    InvalidDeliveryConfigError,
+    is_allowed_diagnostic_code,
+)
 
 
 def _load_private():
@@ -18,20 +22,28 @@ def _load_private():
 
 def send_private(directory, identifier, *, operational_dirs, operator_sid, url, sender_id, key_id,
                  secret, companies, snapshot_version=1, fonte_aso=None, cafile=None):
-    scope = executable_extraction_scope(companies)
+    try:
+        scope = executable_extraction_scope(companies)
+    except ValueError:
+        raise InvalidDeliveryConfigError('Escopo incompatível', code='escopo_ou_payload_incompativel') from None
     if type(snapshot_version) is not int or snapshot_version not in (1, 3):
-        raise ValueError('Versão privada não suportada')
+        raise InvalidDeliveryConfigError('Versão privada não suportada', code='escopo_ou_payload_incompativel')
     if snapshot_version == 3:
         if fonte_aso not in ('monitoramento_saude', 'atestados_ocupacionais'):
-            raise ValueError('Fonte de ASO obrigatória')
+            raise InvalidDeliveryConfigError('Fonte de ASO obrigatória', code='escopo_ou_payload_incompativel')
     elif fonte_aso is not None:
-        raise ValueError('Fonte incompatível')
-    payload = _load_private().capture_private_payload(directory, identifier, operator_sid=operator_sid,
-                                                      operational_dirs=operational_dirs, allow_v3=snapshot_version == 3)
-    data = json.loads(payload.snapshot)
+        raise InvalidDeliveryConfigError('Fonte incompatível', code='escopo_ou_payload_incompativel')
+    try:
+        payload = _load_private().capture_private_payload(
+            directory, identifier, operator_sid=operator_sid,
+            operational_dirs=operational_dirs, allow_v3=snapshot_version == 3,
+        )
+        data = json.loads(payload.snapshot)
+    except ValueError:
+        raise InvalidDeliveryConfigError('Payload privado incompatível', code='escopo_ou_payload_incompativel') from None
     if (data['version'] != snapshot_version or {c['codi_emp'] for c in data['companies']} != set(scope)
             or (snapshot_version == 3 and data['fonte_aso'] != fonte_aso)):
-        raise ValueError('Snapshot incompatível com autorização')
+        raise InvalidDeliveryConfigError('Snapshot incompatível com autorização', code='escopo_ou_payload_incompativel')
     return https_client.send(payload, url=url, sender_id=sender_id, key_id=key_id, secret=secret,
                              allow_v3=snapshot_version == 3, cafile=cafile)
 
@@ -52,13 +64,21 @@ def main(argv=None):
     try:
         private = _load_private()._load('ntfs_private_snapshot')
         sid = private._current_sid(*private._api())
-        secret = bytes.fromhex(getpass.getpass('Chave HMAC hexadecimal: '))
+        try:
+            secret = bytes.fromhex(getpass.getpass('Chave HMAC hexadecimal: '))
+        except ValueError:
+            raise InvalidDeliveryConfigError('Credencial inválida', code='credencial_invalida') from None
         result = send_private(args.diretorio, args.snapshot_id, operational_dirs=args.diretorio_operacional,
                               operator_sid=sid, url=args.url, sender_id=args.sender_id, key_id=args.key_id,
                               secret=secret, companies=args.empresa, snapshot_version=args.versao,
                               fonte_aso=args.fonte_aso, cafile=args.ca_file)
-    except Exception:
-        raise SystemExit('Envio não confirmado; preserve o estado para reconciliação.') from None
+    except Exception as exc:
+        code = getattr(exc, 'code', None)
+        if not is_allowed_diagnostic_code(code):
+            code = 'erro_interno'
+        raise SystemExit(
+            f'Envio não confirmado (codigo={code}); preserve o estado para reconciliação.'
+        ) from None
     print('Publicação confirmada na inbox; importação não confirmada.' if result == 'published'
           else 'Publicação já recebida; importação não confirmada.')
 
