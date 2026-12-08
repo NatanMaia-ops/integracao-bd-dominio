@@ -26,7 +26,7 @@ SRC_DIR = SCRIPTS_DIR.parent / "src"
 if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
-DEFAULT_LOCK_NAME = r"Local\ibd-sync-operacional-v3"
+DEFAULT_LOCK_NAME = r"Local\IBD-Sync-Operacional-v3"
 DEFAULT_TIMEOUT_SECONDS = 30
 DEFAULT_MEMORY_LIMIT_BYTES = 256 * 1024 * 1024
 DEFAULT_COMPANY = 6
@@ -72,6 +72,8 @@ def _dpapi_protect(plaintext: bytes) -> bytes:
         raise RuntimeError("DPAPI exige ambiente Windows.")
     crypt32 = ctypes.windll.crypt32
     kernel32 = ctypes.windll.kernel32
+    kernel32.LocalFree.argtypes = [ctypes.c_void_p]
+    kernel32.LocalFree.restype = ctypes.c_void_p
     in_buf = ctypes.create_string_buffer(plaintext)
     ent_buf = ctypes.create_string_buffer(DPAPI_ENTROPY)
     in_blob = _DATA_BLOB(len(plaintext), ctypes.cast(in_buf, ctypes.POINTER(ctypes.c_ubyte)))
@@ -100,6 +102,8 @@ def _dpapi_unprotect(ciphertext: bytes) -> bytes:
         raise RuntimeError("DPAPI exige ambiente Windows.")
     crypt32 = ctypes.windll.crypt32
     kernel32 = ctypes.windll.kernel32
+    kernel32.LocalFree.argtypes = [ctypes.c_void_p]
+    kernel32.LocalFree.restype = ctypes.c_void_p
     in_buf = ctypes.create_string_buffer(ciphertext)
     ent_buf = ctypes.create_string_buffer(DPAPI_ENTROPY)
     in_blob = _DATA_BLOB(len(ciphertext), ctypes.cast(in_buf, ctypes.POINTER(ctypes.c_ubyte)))
@@ -161,7 +165,11 @@ def save_dpapi_credentials(path: Path, bundle: dict[str, str], *, protect_fn=_dp
     protected = protect_fn(encoded)
     tmp = resolved.with_name(f".{resolved.name}.{os.getpid()}.tmp")
     try:
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        fd = os.open(
+            tmp,
+            os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_BINARY", 0),
+            0o600,
+        )
         try:
             os.write(fd, protected)
         finally:
@@ -197,6 +205,59 @@ def _write_sanitized_log(log_path: Path | None, line: str) -> None:
         stream.write(f"{stamp} {line}\n")
 
 
+class _CrossSessionFileLock:
+    """Trava exclusiva por arquivo (msvcrt) para proteger sessões Windows distintas (ex.: Session 0 vs RDP)."""
+
+    def __init__(self, lock_file: Path):
+        self.lock_file = lock_file
+        self._fd: int | None = None
+
+    def acquire(self) -> _CrossSessionFileLock:
+        resolved = self.lock_file.expanduser().resolve()
+        _reject_unsafe_path(resolved)
+        resolved.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        _reject_unsafe_path(resolved.parent)
+        fd = os.open(resolved, os.O_RDWR | os.O_CREAT, 0o600)
+        try:
+            if os.name == "nt":
+                import msvcrt
+
+                os.lseek(fd, 0, os.SEEK_SET)
+                msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            os.close(fd)
+            raise RuntimeError("execucao_concorrente_entre_sessoes") from None
+        self._fd = fd
+        return self
+
+    def close(self) -> None:
+        if self._fd is not None:
+            fd = self._fd
+            self._fd = None
+            try:
+                if os.name == "nt":
+                    import msvcrt
+
+                    os.lseek(fd, 0, os.SEEK_SET)
+                    msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+            except OSError:
+                pass
+            finally:
+                os.close(fd)
+
+
+    def __enter__(self) -> _CrossSessionFileLock:
+        return self.acquire()
+
+    def __exit__(self, exc_type, exc, tb) -> bool:
+        self.close()
+        return False
+
+
 def run_sync(
     *,
     credentials_path: Path,
@@ -224,113 +285,113 @@ def run_sync(
     snd = sender_mod or _load_script("send_private_https")
     prv = private_mod or _load_script("ntfs_private_snapshot")
 
-    execution_lock = sup.SingleExecutionLock(DEFAULT_LOCK_NAME).acquire()
-    try:
-        try:
-            creds = load_dpapi_credentials(credentials_path, unprotect_fn=unprotect_fn)
-        except Exception as exc:  # noqa: BLE001 - não expor detalhes de arquivo/DPAPI
-            msg = f"INCONCLUSIVO: credenciais_indisponiveis ({type(exc).__name__})"
-            print(msg)
-            _write_sanitized_log(log_path, msg)
-            return 2
-
-        worker_payload_dict = {
-            "mode": "extracao-isolada",
-            "server": creds["server"],
-            "database": creds["database"],
-            "file_identity": creds["file_identity"],
-            "uid": creds["uid"],
-            "pwd": creds["pwd"],
-            "destino": creds["destino"],
-            "empresas": json.dumps([company]),
-            "contrato": "json-v3",
-            "snapshot_version": "3",
-            "fonte_aso": fonte_aso,
-            "data_base": effective_date.isoformat(),
-            "retorno_identificador": "yes",
-        }
-        payload = json.dumps(worker_payload_dict, ensure_ascii=True).encode("ascii")
-        worker_script = str((SCRIPTS_DIR / "supervise_sqlanywhere17_metadata.py").resolve())
-
-        result = sup.supervise(
-            [sys.executable, "-I", "-B", worker_script, "--worker"],
-            payload,
-            timeout,
-            memory_limit_bytes=memory_limit_bytes,
-        )
-        if result.get("motivo") != "concluido":
-            reason = result.get("motivo", "falha_supervisao")
-            if reason not in sup.SUPERVISOR_FAILURES:
-                reason = "falha_supervisao"
-            msg = f"INCONCLUSIVO: {reason}"
-            print(msg)
-            _write_sanitized_log(log_path, msg)
-            return 2
-
-        if result.get("exit_code") not in (0, 1, 2) or not result.get("output"):
-            msg = "INCONCLUSIVO: resultado_indisponivel"
-            print(msg)
-            _write_sanitized_log(log_path, msg)
-            return 2
-
-        report = json.loads(result["output"])
-        if result["exit_code"] != 0:
-            motivo = report.get("motivo", "falha_worker") if isinstance(report, dict) else "falha_worker"
-            if motivo not in sup.ISOLATED_FAILURES:
-                motivo = "resultado_isolado_invalido"
-            msg = f"INCONCLUSIVO: {motivo}"
-            print(msg)
-            _write_sanitized_log(log_path, msg)
-            return 2
-
-        if (
-            type(report) is not dict
-            or set(report) != {"status", "codigo", "snapshot_id"}
-            or report["status"] != "CONCLUIDO"
-            or report["codigo"] != "snapshot_v3_gravado"
-            or type(report["snapshot_id"]) is not str
-            or str(UUID(report["snapshot_id"])) != report["snapshot_id"]
+    with sup.SingleExecutionLock(DEFAULT_LOCK_NAME):
+        with _CrossSessionFileLock(
+            credentials_path.expanduser().resolve().parent / ".ibd-sync-operacional.lock"
         ):
-            msg = "INCONCLUSIVO: resultado_isolado_invalido"
-            print(msg)
-            _write_sanitized_log(log_path, msg)
-            return 2
+            try:
+                creds = load_dpapi_credentials(credentials_path, unprotect_fn=unprotect_fn)
+            except Exception as exc:  # noqa: BLE001 - não expor detalhes de arquivo/DPAPI
+                msg = f"INCONCLUSIVO: credenciais_indisponiveis ({type(exc).__name__})"
+                print(msg)
+                _write_sanitized_log(log_path, msg)
+                return 2
 
-        snapshot_id = report["snapshot_id"]
-        operator_sid = prv._current_sid(*prv._api())
-        secret = bytes.fromhex(creds["hmac_secret"])
-        try:
-            snd.send_private(
-                creds["destino"],
-                snapshot_id,
-                operational_dirs=sup._operational_directories(),
-                operator_sid=operator_sid,
-                url=creds["https_url"],
-                sender_id=creds["https_sender_id"],
-                key_id=creds["https_key_id"],
-                secret=secret,
-                companies=[company],
-                snapshot_version=3,
-                fonte_aso=fonte_aso,
-                cafile=creds["https_ca_file"],
+            worker_payload_dict = {
+                "mode": "extracao-isolada",
+                "server": creds["server"],
+                "database": creds["database"],
+                "file_identity": creds["file_identity"],
+                "uid": creds["uid"],
+                "pwd": creds["pwd"],
+                "destino": creds["destino"],
+                "empresas": json.dumps([company]),
+                "contrato": "json-v3",
+                "snapshot_version": "3",
+                "fonte_aso": fonte_aso,
+                "data_base": effective_date.isoformat(),
+                "retorno_identificador": "yes",
+            }
+            payload = json.dumps(worker_payload_dict, ensure_ascii=True).encode("ascii")
+            worker_script = str((SCRIPTS_DIR / "supervise_sqlanywhere17_metadata.py").resolve())
+
+            result = sup.supervise(
+                [sys.executable, "-I", "-B", worker_script, "--worker"],
+                payload,
+                timeout,
+                memory_limit_bytes=memory_limit_bytes,
             )
-        except Exception as exc:  # noqa: BLE001 - erro HTTPS sanitizado
-            code = getattr(exc, "code", None)
-            if not (isinstance(code, str) and snd.is_allowed_diagnostic_code(code)):
-                code = "envio_https_falhou"
-            msg = f"INCONCLUSIVO: {code}"
+            if result.get("motivo") != "concluido":
+                reason = result.get("motivo", "falha_supervisao")
+                if reason not in sup.SUPERVISOR_FAILURES:
+                    reason = "falha_supervisao"
+                msg = f"INCONCLUSIVO: {reason}"
+                print(msg)
+                _write_sanitized_log(log_path, msg)
+                return 2
+
+            if result.get("exit_code") not in (0, 1, 2) or not result.get("output"):
+                msg = "INCONCLUSIVO: resultado_indisponivel"
+                print(msg)
+                _write_sanitized_log(log_path, msg)
+                return 2
+
+            report = json.loads(result["output"])
+            if result["exit_code"] != 0:
+                motivo = report.get("motivo", "falha_worker") if isinstance(report, dict) else "falha_worker"
+                if motivo not in sup.ISOLATED_FAILURES:
+                    motivo = "resultado_isolado_invalido"
+                msg = f"INCONCLUSIVO: {motivo}"
+                print(msg)
+                _write_sanitized_log(log_path, msg)
+                return 2
+
+            if (
+                type(report) is not dict
+                or set(report) != {"status", "codigo", "snapshot_id"}
+                or report["status"] != "CONCLUIDO"
+                or report["codigo"] != "snapshot_v3_gravado"
+                or type(report["snapshot_id"]) is not str
+                or str(UUID(report["snapshot_id"])) != report["snapshot_id"]
+            ):
+                msg = "INCONCLUSIVO: resultado_isolado_invalido"
+                print(msg)
+                _write_sanitized_log(log_path, msg)
+                return 2
+
+            snapshot_id = report["snapshot_id"]
+            operator_sid = prv._current_sid(*prv._api())
+            secret = bytes.fromhex(creds["hmac_secret"])
+            try:
+                snd.send_private(
+                    creds["destino"],
+                    snapshot_id,
+                    operational_dirs=sup._operational_directories(),
+                    operator_sid=operator_sid,
+                    url=creds["https_url"],
+                    sender_id=creds["https_sender_id"],
+                    key_id=creds["https_key_id"],
+                    secret=secret,
+                    companies=[company],
+                    snapshot_version=3,
+                    fonte_aso=fonte_aso,
+                    cafile=creds["https_ca_file"],
+                )
+            except Exception as exc:  # noqa: BLE001 - erro HTTPS sanitizado
+                code = getattr(exc, "code", None)
+                if not (isinstance(code, str) and snd.is_allowed_diagnostic_code(code)):
+                    code = "envio_https_falhou"
+                msg = f"INCONCLUSIVO: {code}"
+                print(msg)
+                _write_sanitized_log(log_path, msg)
+                return 2
+            finally:
+                secret = b""
+
+            msg = f"CONCLUIDO: sincronizacao_enviada snapshot_id={snapshot_id} data_base={effective_date.isoformat()}"
             print(msg)
             _write_sanitized_log(log_path, msg)
-            return 2
-        finally:
-            secret = b""
-
-        msg = f"CONCLUIDO: sincronizacao_enviada snapshot_id={snapshot_id} data_base={effective_date.isoformat()}"
-        print(msg)
-        _write_sanitized_log(log_path, msg)
-        return 0
-    finally:
-        execution_lock.close()
+            return 0
 
 
 def main(argv=None) -> int:

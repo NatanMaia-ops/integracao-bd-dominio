@@ -97,8 +97,8 @@ def test_non_interactive_sync_reuses_supervisor_and_sends_once(tmp_path, capsys)
         private_mod=prv_mod,
     )
     assert rc == 0
-    lock_cls.return_value.acquire.assert_called_once()
-    lock_instance.close.assert_called_once()
+    lock_cls.return_value.__enter__.assert_called_once()
+    lock_cls.return_value.__exit__.assert_called_once()
 
     cmd, payload, timeout = supervise_mock.call_args.args[:3]
     assert "-I" in cmd and "-B" in cmd
@@ -159,8 +159,34 @@ def test_https_failure_does_not_retry_and_sanitizes_output(tmp_path, capsys):
     )
     assert rc == 2
     snd_mod.send_private.assert_called_once()
-    lock_instance.close.assert_called_once()
+    lock_cls.return_value.__enter__.assert_called_once()
+    lock_cls.return_value.__exit__.assert_called_once()
     out = capsys.readouterr().out
     assert "INCONCLUSIVO: envio_https_falhou" in out
     assert "segredo_rede_https" not in out
     assert "SENHA_DPAPI_SINTETICA" not in out
+
+
+def test_default_lock_name_passes_real_supervisor_validator_and_blocks_reentry(tmp_path):
+    """Regressão: valida DEFAULT_LOCK_NAME com o validador real do supervisor, sem mock."""
+    sup = sync_win._load_script("supervise_sqlanywhere17_metadata")
+    assert sup._validate_lock_name(sync_win.DEFAULT_LOCK_NAME) == sync_win.DEFAULT_LOCK_NAME
+
+    cred_file = tmp_path / "creds.dpapi"
+    with sup.SingleExecutionLock(sync_win.DEFAULT_LOCK_NAME):
+        with pytest.raises(sup.ConcurrentExecutionError):
+            sync_win.run_sync(credentials_path=cred_file, supervisor_mod=sup)
+
+    # Após liberação, uma nova execução consegue adquirir e liberar a trava real.
+    assert sync_win.run_sync(credentials_path=cred_file, supervisor_mod=sup) == 2
+
+
+def test_cross_session_file_lock_blocks_concurrent_execution(tmp_path):
+    """Garante exclusão mútua entre sessões Windows distintas via trava de arquivo."""
+    cred_file = tmp_path / "priv" / "creds.dpapi"
+    lock_file = cred_file.parent / ".ibd-sync-operacional.lock"
+    sup = sync_win._load_script("supervise_sqlanywhere17_metadata")
+    with sync_win._CrossSessionFileLock(lock_file):
+        with pytest.raises(RuntimeError, match="execucao_concorrente_entre_sessoes"):
+            sync_win.run_sync(credentials_path=cred_file, supervisor_mod=sup)
+
