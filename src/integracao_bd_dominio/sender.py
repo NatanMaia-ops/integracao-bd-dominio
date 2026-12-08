@@ -144,6 +144,7 @@ def run_sender(
             lambda: open_remote_connection(settings.database, connect_fn=connect_fn),
             extract=extract_fn,
             allow_v3=settings.snapshot_version == 3,
+            context_managed=True,
         ),
         expected_snapshot_version=settings.snapshot_version,
         snapshot_guard=check_scope,

@@ -255,6 +255,34 @@ def test_canonical_sha256_excludes_only_volatile_metadata_and_sorts_deterministi
     assert canonical_business_sha256(snap_a, allow_v3=True) != canonical_business_sha256(snap_c, allow_v3=True)
 
 
+def test_double_read_context_managed_closes_and_validates():
+    from contextlib import contextmanager
+
+    conn1 = _mock_connection(autocommit=False, isolation="snapshot")
+    conn2 = _mock_connection(autocommit=False, isolation="snapshot")
+    sequence = iter([conn1, conn2])
+
+    @contextmanager
+    def open_ctx():
+        conn = next(sequence)
+        try:
+            yield conn
+        finally:
+            conn.close()
+
+    result = extract_double_read(
+        open_ctx,
+        extract=lambda _c: _sample_snapshot(),
+        pass_interval_seconds=0,
+        context_managed=True,
+    )
+    assert result["version"] == 1
+    conn1.rollback.assert_called_once()
+    conn2.rollback.assert_called_once()
+    conn1.close.assert_called_once()
+    conn2.close.assert_called_once()
+
+
 @pytest.mark.parametrize("bad", [-1, -0.1, 60.1, float("nan"), float("inf"), True, "1"])
 def test_validate_pass_interval_rejects_invalid_values(bad):
     with pytest.raises(ValueError):

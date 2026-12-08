@@ -14,7 +14,7 @@ import json
 import math
 import time
 from collections.abc import Callable
-from contextlib import ExitStack, _GeneratorContextManager
+from contextlib import ExitStack
 from dataclasses import dataclass
 from typing import Any, NoReturn
 
@@ -211,6 +211,7 @@ def run_double_read_passes(
     sleep_fn: Callable[[float], None] = time.sleep,
     allow_v3: bool = False,
     return_metadata: bool = False,
+    context_managed: bool = False,
 ) -> dict | DoubleReadResult:
     """Executa duas passadas independentes, sem retry automático.
 
@@ -276,6 +277,7 @@ def extract_double_read(
     sleep_fn: Callable[[float], None] = time.sleep,
     allow_v3: bool = False,
     return_metadata: bool = False,
+    context_managed: bool = False,
 ) -> dict | DoubleReadResult:
     """Executa dupla extração independente com duas conexões ODBC distintas.
 
@@ -295,14 +297,9 @@ def extract_double_read(
     def _run_pass(pass_number: int) -> tuple[dict, ConnectionObservation]:
         pass_code = "passada_1_falhou" if pass_number == 1 else "passada_2_falhou"
         stack = ExitStack()
-        managed_context = False
         try:
             resource = connection_factory()
-            if isinstance(resource, _GeneratorContextManager):
-                managed_context = True
-                connection = stack.enter_context(resource)
-            else:
-                connection = resource
+            connection = stack.enter_context(resource) if context_managed else resource
         except DoubleReadInconclusiveError:
             stack.close()
             raise
@@ -355,7 +352,7 @@ def extract_double_read(
                     connection.rollback()
                 except Exception:  # noqa: BLE001 - erro ODBC pode conter credenciais
                     cleanup.append("rollback_falhou")
-            if not managed_context:
+            if not context_managed:
                 try:
                     connection.close()
                 except Exception:  # noqa: BLE001 - erro ODBC pode conter credenciais
