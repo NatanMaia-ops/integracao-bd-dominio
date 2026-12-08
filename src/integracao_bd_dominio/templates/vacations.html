@@ -17,7 +17,7 @@
 <section class="surface filter-panel" aria-labelledby="vacation-filters">
   <div class="section-heading">
     <h2 id="vacation-filters">{{ icon('filter') }} Filtros</h2>
-    {% if company is not none or branch is not none or status %}
+    {% if company is not none or branch is not none or status or reference_date %}
     <a class="btn btn-ghost btn-sm" href="/vacations">{{ icon('x', 'app-icon app-icon-sm') }} Limpar filtros</a>
     {% else %}
     <span class="section-meta">Refine por empresa, filial ou situação</span>
@@ -54,6 +54,10 @@
         {% endfor %}
       </select>
     </div>
+    <div>
+      <label class="form-label" for="reference_date">Data-base</label>
+      <input class="form-control" id="reference_date" type="date" name="reference_date" value="{{ reference_date.isoformat() if reference_date else '' }}">
+    </div>
     <button class="btn btn-primary filter-submit" type="submit">{{ icon('filter', 'app-icon app-icon-sm') }} Aplicar filtros</button>
   </form>
 </section>
@@ -81,6 +85,7 @@
           <th>Dias de direito</th>
           <th>Dias gozados</th>
           <th>Dias de abono</th>
+          <th>Dias proporcionais</th>
           <th>Dias restantes</th>
         </tr>
       </thead>
@@ -105,11 +110,12 @@
           <td>{{ row.get('days_entitled') if row.get('days_entitled') is not none else 'Informação ausente' }}</td>
           <td>{{ row.get('days_taken') if row.get('days_taken') is not none else 'Informação ausente' }}</td>
           <td>{{ row.get('days_bonus') if row.get('days_bonus') is not none else 'Informação ausente' }}</td>
-          <td>Não calculado</td>
+          <td>{{ row.get('proportional_days') if row.get('proportional_days') is not none else 'Não calculado' }}</td>
+          <td>{{ row.get('days_remaining') if row.get('days_remaining') is not none else 'Não calculado' }}</td>
         </tr>
       {% else %}
         <tr>
-          <td colspan="12">
+          <td colspan="13">
             <div class="empty-state">
               <span class="empty-state-icon">{{ icon('calendar', 'app-icon app-icon-lg') }}</span>
               <strong>Nenhum período encontrado</strong>

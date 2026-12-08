@@ -52,7 +52,12 @@ from integracao_bd_dominio.report_rules import (
     aso_status,
     eligible_for_operational_aso,
     functional_status,
+    vacation_avos,
+    vacation_deadline_status,
     vacation_group,
+    vacation_period_is_operational,
+    vacation_proportional_days,
+    vacation_remaining_days,
     validate_full_aso_mode,
 )
 from integracao_bd_dominio.snapshots import database_path
@@ -229,14 +234,7 @@ def _web_settings():
 
 
 def vacation_status(row, today):
-    deadline = row.get("deadline")
-    if not isinstance(deadline, DateValue) or isinstance(deadline, datetime):
-        return "informação ausente"
-    if deadline < today:
-        return "prazo vencido"
-    if deadline <= today + timedelta(days=40):
-        return "próximas do prazo"
-    return "no prazo"
+    return vacation_deadline_status(row, today)
 
 
 def _branch_ids(source, company):
@@ -248,16 +246,25 @@ def _branch_ids(source, company):
             if row["company_id"] == company and type(row.get("branch_id")) is int}
 
 
-def select_vacations(source, *, company=None, branch=None, status=None, today=None):
-    today = today or date.today()
+def select_vacations(source, *, company=None, branch=None, status=None, today=None, reference_date=None):
+    ref_date = reference_date or today or date.today()
     if branch is not None and (type(branch) is not int or branch not in _branch_ids(source, company)):
         return []
-    rows = [
-        {**row, "functional_status": functional_status(row.get("functional_status")),
-         "status": vacation_status(row, today), "group": vacation_group(row)}
-        for row in source.vacations()
-        if functional_status(row.get("functional_status")) != "desligado"
-    ]
+    rows = []
+    for raw in source.vacations():
+        normalized = {**raw, "functional_status": functional_status(raw.get("functional_status"))}
+        if not vacation_period_is_operational(normalized):
+            continue
+        rows.append(
+            {
+                **normalized,
+                "status": vacation_deadline_status(normalized, ref_date),
+                "group": vacation_group(normalized),
+                "avos": vacation_avos(normalized, ref_date) if normalized.get("original_status") == 1 else None,
+                "proportional_days": vacation_proportional_days(normalized, ref_date),
+                "days_remaining": vacation_remaining_days(normalized),
+            }
+        )
     return [
         row
         for row in rows
@@ -795,12 +802,14 @@ def create_app(source: ReportSource | None = None) -> FastAPI:
         company: OptionalCompanyFilter = None,
         branch: OptionalCompanyFilter = None,
         status: OptionalTextFilter = None,
+        reference_date: OptionalDateFilter = None,
     ):
         current = report_source(request)
         if any(len(request.query_params.getlist(name)) != 1 for name in request.query_params):
             raise HTTPException(422, "Parâmetros de filtro conflitantes")
+        ref_date = reference_date or date.today()
         branches = sorted(_branch_ids(current, company))
-        rows = select_vacations(current, company=company, branch=branch, status=status)
+        rows = select_vacations(current, company=company, branch=branch, status=status, reference_date=ref_date)
         return templates.TemplateResponse(
             request,
             "vacations.html",
@@ -811,6 +820,8 @@ def create_app(source: ReportSource | None = None) -> FastAPI:
                 "branch": branch,
                 "branches": branches,
                 "status": status,
+                "reference_date": reference_date,
+                "effective_reference_date": ref_date,
                 "meta": page_meta(request),
             },
         )
@@ -873,8 +884,9 @@ def create_app(source: ReportSource | None = None) -> FastAPI:
     def pdf_response(request, kind, rows, *, company=None, selected_type_label=None):
         current = report_source(request)
         labels = {'company': 'Empresa', 'branch': 'Filial', 'status': 'Situação',
+                  'reference_date': 'Data-base',
                   'type': 'Tipo', 'expiration_from': 'Vencimento de', 'expiration_to': 'Vencimento até'}
-        filters = [f'{labels[key]}: {date.fromisoformat(value).strftime("%d/%m/%Y") if key in {"expiration_from", "expiration_to"} else value}'
+        filters = [f'{labels[key]}: {date.fromisoformat(value).strftime("%d/%m/%Y") if key in {"reference_date", "expiration_from", "expiration_to"} else value}'
                    for key, value in request.query_params.multi_items() if key in labels and value]
         if selected_type_label is not None:
             filters.append('Tipo: ' + selected_type_label)
@@ -907,13 +919,15 @@ def create_app(source: ReportSource | None = None) -> FastAPI:
         company: OptionalCompanyFilter = None,
         branch: OptionalCompanyFilter = None,
         status: OptionalTextFilter = None,
+        reference_date: OptionalDateFilter = None,
     ):
         if any(len(request.query_params.getlist(name)) != 1 for name in request.query_params):
             raise HTTPException(422, "Parâmetros de filtro conflitantes")
+        ref_date = reference_date or date.today()
         return pdf_response(
             request,
             "vacations",
-            select_vacations(report_source(request), company=company, branch=branch, status=status),
+            select_vacations(report_source(request), company=company, branch=branch, status=status, reference_date=ref_date),
             company=company,
         )
 

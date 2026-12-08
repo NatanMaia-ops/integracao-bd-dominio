@@ -1,9 +1,12 @@
 """Regras de apresentação independentes da origem dos dados."""
 
+import calendar
 from datetime import date, datetime, timedelta
+import math
 
 FUNCTIONAL_STATUSES = frozenset({"ativo", "afastado", "desligado", "desconhecida"})
 UNKNOWN_EXPIRED_STATUS = "situação funcional desconhecida"
+OPEN_VACATION_STATUS_CODE = 1
 
 
 def validate_full_aso_mode(value):
@@ -46,8 +49,115 @@ def aso_status(row, today):
 
 
 def vacation_group(row):
-    """Usa apenas programação explícita; dias gozados não classificam usufruto."""
+    """Usa apenas programação explícita; ausência no snapshot não infere ausência na origem."""
     programming = row.get("programming")
     if programming and programming != "A definir":
         return "Programadas"
     return "Usufruto não classificado"
+
+
+def _is_valid_date(value) -> bool:
+    return isinstance(value, date) and not isinstance(value, datetime)
+
+
+def _is_non_negative_number(value) -> bool:
+    return type(value) in (int, float) and math.isfinite(value) and value >= 0
+
+
+def _normalize_number(value: float | int) -> int | float:
+    rounded = round(float(value), 4)
+    if rounded.is_integer():
+        return int(rounded)
+    return rounded
+
+
+def vacation_period_is_operational(row) -> bool:
+    """Seleciona períodos operacionais: exclui desligados e períodos fechados (SITUACAO != 1)."""
+    if functional_status(row.get("functional_status")) == "desligado":
+        return False
+    original_status = row.get("original_status")
+    if type(original_status) is int:
+        return original_status == OPEN_VACATION_STATUS_CODE
+    # Valores não inteiros ou ausentes (demo/legado) permanecem visíveis sem presumir quitação.
+    return True
+
+
+def vacation_deadline_status(row, reference_date: date) -> str:
+    """Classifica o prazo concessivo (limite para gozo) em relação à data-base."""
+    deadline = row.get("deadline")
+    if not _is_valid_date(deadline) or not _is_valid_date(reference_date):
+        return "informação ausente"
+    if deadline < reference_date:
+        return "prazo vencido"
+    if deadline <= reference_date + timedelta(days=40):
+        return "próximas do prazo"
+    return "no prazo"
+
+
+def vacation_avos(row, reference_date: date) -> int | None:
+    """Calcula avos adquiridos (0..12) entre period_start e min(period_end, reference_date)."""
+    start = row.get("period_start")
+    end_limit = row.get("period_end")
+    if not _is_valid_date(start) or not _is_valid_date(reference_date):
+        return None
+    if reference_date < start:
+        return 0
+    if _is_valid_date(end_limit):
+        if end_limit < start:
+            return None
+        end = min(end_limit, reference_date)
+    else:
+        end = reference_date
+
+    avos = 0
+    cursor_year, cursor_month = start.year, start.month
+    while True:
+        last_day = calendar.monthrange(cursor_year, cursor_month)[1]
+        m_start = date(cursor_year, cursor_month, min(start.day, last_day))
+        if m_start > end:
+            break
+        next_month = cursor_month + 1
+        next_year = cursor_year + (1 if next_month > 12 else 0)
+        if next_month > 12:
+            next_month = 1
+        next_last = calendar.monthrange(next_year, next_month)[1]
+        m_end_exclusive = date(next_year, next_month, min(start.day, next_last))
+        effective_end = min(end, date.fromordinal(m_end_exclusive.toordinal() - 1))
+        if (effective_end - m_start).days + 1 >= 15:
+            avos += 1
+        if avos >= 12 or effective_end >= end:
+            break
+        cursor_year, cursor_month = next_year, next_month
+    return min(avos, 12)
+
+
+def vacation_proportional_days(row, reference_date: date) -> int | float | None:
+    """Calcula dias proporcionais na data-base apenas para situação homologada (SITUACAO=1)."""
+    if row.get("original_status") != OPEN_VACATION_STATUS_CODE:
+        return None
+    entitled = row.get("days_entitled")
+    if not _is_non_negative_number(entitled):
+        return None
+    avos = vacation_avos(row, reference_date)
+    if avos is None:
+        return None
+    return _normalize_number((float(entitled) * avos) / 12.0)
+
+
+def vacation_remaining_days(row) -> int | float | None:
+    """Calcula saldo restante de forma conservadora (apenas SITUACAO=1 e números consistentes)."""
+    if row.get("original_status") != OPEN_VACATION_STATUS_CODE:
+        return None
+    entitled = row.get("days_entitled")
+    taken = row.get("days_taken")
+    bonus = row.get("days_bonus")
+    if not (
+        _is_non_negative_number(entitled)
+        and _is_non_negative_number(taken)
+        and _is_non_negative_number(bonus)
+    ):
+        return None
+    used = float(taken) + float(bonus)
+    if used > float(entitled):
+        return None
+    return _normalize_number(float(entitled) - used)

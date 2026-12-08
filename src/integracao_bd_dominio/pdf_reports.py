@@ -214,6 +214,7 @@ def render_report(
                     "Situação original",
                     "Programação",
                     "Dias (direito / gozados / abono)",
+                    "Dias proporcionais",
                     "Dias disponíveis",
                 ]
                 if kind == "vacations"
@@ -242,7 +243,8 @@ def render_report(
                         else "Código não informado",
                         row.get("programming") or "Não disponível",
                         _original_days(row),
-                        "Não calculado",
+                        row.get("proportional_days") if row.get("proportional_days") is not None else "Não calculado",
+                        row.get("days_remaining") if row.get("days_remaining") is not None else "Não calculado",
                     ]
                 else:
                     values = [
@@ -257,7 +259,7 @@ def render_report(
                     ]
                 data.append([Paragraph(_text(value), normal) for value in values])
             widths = (
-                [72, 120, 96, 74, 70, 90, 68, 100, 90]
+                [68, 108, 86, 68, 64, 78, 62, 86, 80, 80]
                 if kind == "vacations"
                 else [120, 140, 120, 100, 130, 120]
             )
