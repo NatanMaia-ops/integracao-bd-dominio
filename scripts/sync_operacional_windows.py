@@ -54,6 +54,17 @@ HOMOLOGATED_DEFAULTS = {
     "uid": "EXTERNO",
 }
 
+REQUIRED_OPERATIONAL_SCRIPTS = (
+    "supervise_sqlanywhere17_metadata.py",
+    "verify_sqlanywhere17_metadata.py",
+    "extract_sqlanywhere17_isolated.py",
+    "ntfs_private_snapshot.py",
+    "ntfs_no_replace.py",
+    "ntfs_private_sqlite.py",
+    "isolated_sqlite_transactions.py",
+    "send_private_https.py",
+)
+
 
 def _load_script(name: str):
     path = SCRIPTS_DIR / f"{name}.py"
@@ -313,6 +324,11 @@ def validate_operational_configuration(
     sup = supervisor_mod or _load_script("supervise_sqlanywhere17_metadata")
     prv = private_mod or _load_script("ntfs_private_snapshot")
 
+    scripts_root = Path(getattr(sup, "__file__", SCRIPTS_DIR / "supervise_sqlanywhere17_metadata.py")).resolve().parent
+    for script_name in REQUIRED_OPERATIONAL_SCRIPTS:
+        if not (scripts_root / script_name).is_file():
+            return False, f"modulo_operacional_ausente:{script_name}"
+
     ca_path = Path(creds["https_ca_file"])
     if not ca_path.is_file():
         return False, "ca_file_ausente"
@@ -489,7 +505,9 @@ def run_sync(
                 reason = result.get("motivo", "falha_supervisao")
                 if reason not in sup.SUPERVISOR_FAILURES:
                     reason = "falha_supervisao"
-                msg = f"INCONCLUSIVO: {reason}"
+                detail = result.get("detalhe")
+                suffix = f" ({detail})" if detail in ("excesso_de_saida", "falha_comunicacao", "encerramento_anormal_worker") else ""
+                msg = f"INCONCLUSIVO: {reason}{suffix}"
                 print(msg)
                 _write_sanitized_log(log_path, msg)
                 return 2
@@ -505,7 +523,9 @@ def run_sync(
                 motivo = report.get("motivo", "falha_worker") if isinstance(report, dict) else "falha_worker"
                 if motivo not in sup.ISOLATED_FAILURES:
                     motivo = "resultado_isolado_invalido"
-                msg = f"INCONCLUSIVO: {motivo}"
+                limpeza = report.get("limpeza") if isinstance(report, dict) else None
+                limpeza_str = f" limpeza={','.join(limpeza)}" if isinstance(limpeza, list) and limpeza else ""
+                msg = f"INCONCLUSIVO: {motivo}{limpeza_str}"
                 print(msg)
                 _write_sanitized_log(log_path, msg)
                 return 2

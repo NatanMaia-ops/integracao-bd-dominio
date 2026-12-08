@@ -275,3 +275,198 @@ def test_real_supervisor_worker_subprocess_accepts_sync_payload(private_dir, tmp
     assert "entrada_invalida" not in out
     assert ("INCONCLUSIVO: tentativa_de_conexao" in out) or ("INCONCLUSIVO: dependencia_indisponivel" in out)
     assert "SENHA_DPAPI_SINTETICA" not in out
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Job Object, DPAPI, ACL NTFS e HTTPS exigem Windows")
+def test_full_integrated_windows_dpapi_worker_ntfs_v3_and_https_receiver(private_dir, tmp_path, capsys):
+    """Fluxo integrado completo: DPAPI real -> -I -B -> extração v3 -> NTFS SQLite -> HTTPS receiver."""
+    import shutil
+    import socket
+    import threading
+    import time
+    import uvicorn
+    from integracao_bd_dominio import https_receiver
+    from tls_ephemeral_fixture import generate_loopback_tls_pair
+
+    dest_dir, sid = private_dir
+    pkg_scripts = tmp_path / "pkg" / "scripts"
+    pkg_scripts.mkdir(parents=True)
+    real_scripts = Path(__file__).resolve().parents[1] / "scripts"
+    for name in ("sync_operacional_windows.py", *sync_win.REQUIRED_OPERATIONAL_SCRIPTS):
+        shutil.copy2(real_scripts / name, pkg_scripts / name)
+
+    # Sob -I -B, o diretório do script não entra em sys.path; ajusta apenas a cópia temporária
+    # para que `import pyodbc` resolva o driver sintético em memória dentro de tmp_path.
+    sup_copy = pkg_scripts / "supervise_sqlanywhere17_metadata.py"
+    sup_copy.write_text(
+        f"import sys; sys.path.insert(0, {str(pkg_scripts)!r})\n"
+        + sup_copy.read_text(encoding="utf-8"),
+        encoding="utf-8",
+    )
+
+    # Driver pyodbc sintético em memória exclusivamente dentro da pasta isolada de teste.
+    (pkg_scripts / "pyodbc.py").write_text(
+        '''
+import sqlite3
+from datetime import date, timedelta
+
+class Error(Exception):
+    pass
+
+class _Cursor:
+    def __init__(self, db):
+        self._db = db
+        self._cur = db.cursor()
+        self._override = None
+        self.description = None
+
+    def execute(self, sql, params=()):
+        self._override = None
+        if "PROPERTY('Name')" in sql:
+            self._override = [("SRV_DOMINIO", "CONTABIL", r"C:\\Dados\\contabil.db", "EXTERNO", "SharedMemory")]
+            self.description = [("a",), ("b",), ("c",), ("d",), ("e",)]
+            return self
+        if "CONNECTION_PROPERTY('isolation_level')" in sql:
+            self._override = [("snapshot",)]
+            self.description = [("isolation_level",)]
+            return self
+        translated = sql.replace("CAST(? AS DATE)", "?")
+        self._cur.execute(translated, params)
+        self.description = self._cur.description
+        return self
+
+    def fetchone(self):
+        if self._override is not None:
+            return self._override[0] if self._override else None
+        return self._cur.fetchone()
+
+    def fetchmany(self, size):
+        if self._override is not None:
+            return self._override[:size]
+        return self._cur.fetchmany(size)
+
+    def fetchall(self):
+        if self._override is not None:
+            return list(self._override)
+        return self._cur.fetchall()
+
+    def close(self):
+        self._cur.close()
+
+class _Connection:
+    def __init__(self):
+        self.autocommit = False
+        self._db = sqlite3.connect(":memory:")
+        self._db.execute("ATTACH DATABASE ':memory:' AS bethadba")
+        self._db.execute("CREATE TABLE bethadba.geempre (codi_emp INTEGER, nome_emp TEXT)")
+        self._db.execute("CREATE TABLE bethadba.fofiliais (codi_emp INTEGER, i_filiais INTEGER, nome TEXT)")
+        self._db.execute("CREATE TABLE bethadba.foempregados (codi_emp INTEGER, i_filiais INTEGER, i_empregados INTEGER, nome TEXT, matricula TEXT, admissao TEXT)")
+        self._db.execute("CREATE TABLE bethadba.FOAFASTAMENTOS (codi_emp INTEGER, i_empregados INTEGER, i_afastamentos INTEGER, data_real TEXT, data_fim TEXT)")
+        self._db.execute("CREATE TABLE bethadba.FOFERIAS_AQUISITIVOS (codi_emp INTEGER, i_empregados INTEGER, i_ferias_aquisitivos INTEGER, data_inicio TEXT, data_fim TEXT, limite_para_gozo TEXT, dias_direito REAL, dias_gozados REAL, dias_abono REAL, situacao INTEGER)")
+        self._db.execute("CREATE TABLE bethadba.FOMONITORAMENTO_SAUDE_TRABALHADOR (codi_emp INTEGER, i_empregados INTEGER, sequencial INTEGER, data_aso TEXT, tipo_aso INTEGER, vencimento_aso TEXT)")
+        self._db.execute("INSERT INTO bethadba.geempre VALUES (6, 'Empresa Piloto 6')")
+        self._db.execute("INSERT INTO bethadba.fofiliais VALUES (6, 1, 'Matriz')")
+        self._db.execute("INSERT INTO bethadba.foempregados VALUES (6, 1, 1, 'Empregado Sintetico 1', 'MAT001', '2024-01-10')")
+        self._db.execute("INSERT INTO bethadba.FOAFASTAMENTOS VALUES (6, 1, 1, '2024-01-10', NULL)")
+        today = date.today()
+        self._db.execute("INSERT INTO bethadba.FOFERIAS_AQUISITIVOS VALUES (6, 1, 10, '2026-03-01', '2027-02-28', ?, 30, 0, 0, 1)", ((today + timedelta(days=30)).isoformat(),))
+        self._db.execute("INSERT INTO bethadba.FOMONITORAMENTO_SAUDE_TRABALHADOR VALUES (6, 1, 1, '2026-02-15', 2, ?)", ((today + timedelta(days=90)).isoformat(),))
+        self._db.commit()
+
+    def cursor(self):
+        return _Cursor(self._db)
+
+    def rollback(self):
+        self._db.rollback()
+
+    def close(self):
+        self._db.close()
+
+def connect(*_args, **_kwargs):
+    return _Connection()
+''',
+        encoding="utf-8",
+    )
+
+    delivered = []
+
+    async def delivery(payload, sender_id, nonce):
+        delivered.append((payload, sender_id, nonce))
+        return "published"
+
+    secret_hex = "ab" * 32
+    app = https_receiver._create_app(
+        credentials={("sender-win", "key-2026"): (bytes.fromhex(secret_hex), {6})},
+        allow_v3=True,
+        delivery=delivery,
+    )
+    cert, key = generate_loopback_tls_pair(tmp_path / "tls")
+    listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    listener.bind(("127.0.0.1", 0))
+    listener.listen()
+    port = listener.getsockname()[1]
+    server = uvicorn.Server(
+        uvicorn.Config(
+            app,
+            host="127.0.0.1",
+            port=port,
+            ssl_certfile=str(cert),
+            ssl_keyfile=str(key),
+            log_level="critical",
+            access_log=False,
+        )
+    )
+    thread = threading.Thread(target=server.run, kwargs={"sockets": [listener]}, daemon=True)
+    thread.start()
+    try:
+        deadline = time.monotonic() + 5
+        while not server.started and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert server.started
+
+        pkg_spec = importlib.util.spec_from_file_location("pkg_sync_win", pkg_scripts / "sync_operacional_windows.py")
+        pkg_sync = importlib.util.module_from_spec(pkg_spec)
+        pkg_spec.loader.exec_module(pkg_sync)
+
+        cred_file = tmp_path / "priv" / "creds.dpapi"
+        bundle = _sample_bundle(tmp_path, destino=dest_dir)
+        bundle["https_url"] = f"https://localhost:{port}/ingest"
+        bundle["https_ca_file"] = str(cert)
+        bundle["hmac_secret"] = secret_hex
+        pkg_sync.save_split_configuration(cred_file, bundle)
+
+        log_file = tmp_path / "logs" / "sync.log"
+        rc = pkg_sync.run_sync(credentials_path=cred_file, log_path=log_file)
+        out = capsys.readouterr().out
+        assert rc == 0, out
+        assert "CONCLUIDO: sincronizacao_enviada" in out
+        assert len(delivered) == 1
+
+        received_payload, sender_id, _nonce = delivered[0]
+        assert sender_id == "sender-win"
+        received_snap = json.loads(received_payload.snapshot)
+        assert received_snap["version"] == 3
+        assert received_snap["fonte_aso"] == "monitoramento_saude"
+        assert [c["codi_emp"] for c in received_snap["companies"]] == [6]
+        assert len(received_snap["vacations"]) == 1
+        assert len(received_snap["certificates"]) == 1
+
+        sqlite_mod = pkg_sync._load_script("ntfs_private_sqlite")
+        persisted = sqlite_mod.read_private_snapshot(
+            str(dest_dir),
+            received_snap["snapshot_id"],
+            operator_sid=sid,
+            operational_dirs=pkg_sync._load_script("supervise_sqlanywhere17_metadata")._operational_directories(),
+            allow_v3=True,
+        )
+        assert persisted["snapshot_id"] == received_snap["snapshot_id"]
+        assert "SENHA_DPAPI_SINTETICA" not in out
+        assert secret_hex not in out
+    finally:
+        server.should_exit = True
+        thread.join(timeout=5)
+        if thread.is_alive():
+            server.force_exit = True
+            thread.join(timeout=2)
+        listener.close()
