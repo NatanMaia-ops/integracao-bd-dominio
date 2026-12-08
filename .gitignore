@@ -27,8 +27,14 @@ session-secret
 client-key
 *.pem
 *.key
+*.crt
+*.cer
 *.p12
 *.pfx
+*.dpapi
+*.enc
+*.ovpn
+*.conf
 *.id
 *.opts
 *.lic
@@ -38,7 +44,7 @@ id_ed25519
 known_hosts
 /sadiags.xml
 
-# Bancos de dados e backups
+# Bancos de dados, dados reais e backups
 *.db
 *.db-journal
 *.db-wal
@@ -55,6 +61,10 @@ known_hosts
 *.backup
 *.log
 *.dmp
+*.csv
+*.xlsx
+*.zip
+*.7z
 *.status.json
 *.attempt.json
 *.sent.json
