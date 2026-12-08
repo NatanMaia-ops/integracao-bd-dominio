@@ -222,6 +222,7 @@ def render_report(
                     "Empresa",
                     "Funcionário",
                     "Tipo de ASO",
+                    "Realização",
                     "Vencimento",
                     "Situação",
                     "Situação funcional",
@@ -251,6 +252,9 @@ def render_report(
                         row["company"],
                         row["employee"],
                         type_label(row.get("type")),
+                        _date(row.get("exam_date"))
+                        if row.get("exam_date")
+                        else "Informação ausente",
                         _date(row.get("expiration"))
                         if row.get("expiration")
                         else "Informação ausente",
@@ -261,7 +265,7 @@ def render_report(
             widths = (
                 [68, 108, 86, 68, 64, 78, 62, 86, 80, 80]
                 if kind == "vacations"
-                else [120, 140, 120, 100, 130, 120]
+                else [108, 134, 110, 82, 82, 118, 108]
             )
             table = Table(data, colWidths=widths, repeatRows=1, hAlign="LEFT")
             table.setStyle(

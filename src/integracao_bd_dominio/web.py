@@ -52,6 +52,8 @@ from integracao_bd_dominio.report_rules import (
     aso_status,
     eligible_for_operational_aso,
     functional_status,
+    normalize_aso_view,
+    select_latest_aso_per_type,
     vacation_avos,
     vacation_deadline_status,
     vacation_group,
@@ -284,9 +286,11 @@ def _aso_selection(
     status=None,
     expiration_from=None,
     expiration_to=None,
+    view=None,
     today=None,
 ):
     today = today or date.today()
+    resolved_view = normalize_aso_view(view)
     if company is None or company not in {item["id"] for item in source.companies()}:
         return [], resolve_type_filter([], key=type_key, legacy=type)
     if branch is not None and (branch.__class__ is not int or branch not in _branch_ids(source, company)):
@@ -298,6 +302,8 @@ def _aso_selection(
         and (branch is None or row.get("branch_id") == branch)
         and eligible_for_operational_aso(row.get("functional_status"))
     ]
+    if resolved_view == "controle":
+        rows = select_latest_aso_per_type(rows, type_identity_fn=type_identity)
     selected_type = resolve_type_filter(rows, key=type_key, legacy=type)
     return [
         row
@@ -326,6 +332,7 @@ def select_asos(
     status=None,
     expiration_from=None,
     expiration_to=None,
+    view=None,
     today=None,
 ):
     return _aso_selection(
@@ -337,6 +344,7 @@ def select_asos(
         status=status,
         expiration_from=expiration_from,
         expiration_to=expiration_to,
+        view=view,
         today=today,
     )[0]
 
@@ -353,6 +361,8 @@ def _request_asos(request, source, **filters):
         raise HTTPException(
             422, "Filtro de tipo inválido ou ambíguo; selecione pelo painel"
         ) from None
+    except ValueError:
+        raise HTTPException(422, "Modo de visualização de ASO inválido") from None
     canonical_key = encode_type_key(identity[1]) if identity is not None else ""
     selected_type_label = type_label(identity[1]) if identity is not None else None
     return rows, canonical_key, selected_type_label
@@ -777,9 +787,13 @@ def create_app(source: ReportSource | None = None) -> FastAPI:
             return RedirectResponse("/admin/users?updated=1", status_code=303)
 
     @app.get("/", response_class=HTMLResponse)
-    def dashboard(request: Request, company: OptionalCompanyFilter = None):
-        if len(request.query_params.getlist('company')) > 1:
+    def dashboard(request: Request, company: OptionalCompanyFilter = None, view: OptionalTextFilter = None):
+        if len(request.query_params.getlist('company')) > 1 or len(request.query_params.getlist('view')) > 1:
             raise HTTPException(422, "Parâmetros de filtro conflitantes")
+        try:
+            aso_view = normalize_aso_view(view)
+        except ValueError:
+            raise HTTPException(422, "Modo de visualização de ASO inválido") from None
         current = report_source(request)
         today = date.today()
         metrics = {}
@@ -790,10 +804,12 @@ def create_app(source: ReportSource | None = None) -> FastAPI:
         if "vacations" in request.state.allowed_modules:
             metrics["vacations"] = len(select_vacations(current, status="próximas do prazo", today=today))
         if "asos" in request.state.allowed_modules and selected is not None:
-            metrics['overdue'] = len(select_asos(current, company=selected, status='vencido', today=today))
-            metrics['upcoming'] = len(select_asos(current, company=selected, status='próximo do vencimento', today=today))
+            metrics['overdue'] = len(select_asos(current, company=selected, status='vencido', view=aso_view, today=today))
+            metrics['upcoming'] = len(select_asos(current, company=selected, status='próximo do vencimento', view=aso_view, today=today))
         return templates.TemplateResponse(
-            request, "dashboard.html", {"metrics": metrics, "meta": page_meta(request), "companies": companies, "company": selected}
+            request,
+            "dashboard.html",
+            {"metrics": metrics, "meta": page_meta(request), "companies": companies, "company": selected, "aso_view": aso_view},
         )
 
     @app.get("/vacations", response_class=HTMLResponse)
@@ -836,8 +852,10 @@ def create_app(source: ReportSource | None = None) -> FastAPI:
         status: OptionalTextFilter = None,
         expiration_from: OptionalDateFilter = None,
         expiration_to: OptionalDateFilter = None,
+        view: OptionalTextFilter = None,
     ):
         current = report_source(request)
+        aso_view = normalize_aso_view(view) if view in (None, "", "historico", "controle") else view
         rows, canonical_key, _ = _request_asos(
             request,
             current,
@@ -848,8 +866,9 @@ def create_app(source: ReportSource | None = None) -> FastAPI:
             status=status,
             expiration_from=expiration_from,
             expiration_to=expiration_to,
+            view=view,
         )
-        options = type_options(select_asos(current, company=company))
+        options = type_options(select_asos(current, company=company, view=aso_view))
         remaining_query = [
             (name, value)
             for name, value in request.query_params.multi_items()
@@ -877,6 +896,7 @@ def create_app(source: ReportSource | None = None) -> FastAPI:
                 "status": status,
                 "expiration_from": expiration_from,
                 "expiration_to": expiration_to,
+                "aso_view": aso_view,
                 "meta": page_meta(request),
             },
         )
@@ -884,10 +904,13 @@ def create_app(source: ReportSource | None = None) -> FastAPI:
     def pdf_response(request, kind, rows, *, company=None, selected_type_label=None):
         current = report_source(request)
         labels = {'company': 'Empresa', 'branch': 'Filial', 'status': 'Situação',
-                  'reference_date': 'Data-base',
+                  'reference_date': 'Data-base', 'view': 'Visualização',
                   'type': 'Tipo', 'expiration_from': 'Vencimento de', 'expiration_to': 'Vencimento até'}
-        filters = [f'{labels[key]}: {date.fromisoformat(value).strftime("%d/%m/%Y") if key in {"reference_date", "expiration_from", "expiration_to"} else value}'
-                   for key, value in request.query_params.multi_items() if key in labels and value]
+        view_labels = {'historico': 'Histórico completo', 'controle': 'Controle atual'}
+        filters = [
+            f'{labels[key]}: {date.fromisoformat(value).strftime("%d/%m/%Y") if key in {"reference_date", "expiration_from", "expiration_to"} else (view_labels.get(value, value) if key == "view" else value)}'
+            for key, value in request.query_params.multi_items() if key in labels and value
+        ]
         if selected_type_label is not None:
             filters.append('Tipo: ' + selected_type_label)
         try:
@@ -941,6 +964,7 @@ def create_app(source: ReportSource | None = None) -> FastAPI:
         status: OptionalTextFilter = None,
         expiration_from: OptionalDateFilter = None,
         expiration_to: OptionalDateFilter = None,
+        view: OptionalTextFilter = None,
     ):
         rows, _, selected_type_label = _request_asos(
             request,
@@ -952,6 +976,7 @@ def create_app(source: ReportSource | None = None) -> FastAPI:
             status=status,
             expiration_from=expiration_from,
             expiration_to=expiration_to,
+            view=view,
         )
         return pdf_response(
             request,

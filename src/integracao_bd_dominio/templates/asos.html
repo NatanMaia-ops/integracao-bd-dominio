@@ -22,7 +22,7 @@
 <section class="surface filter-panel" aria-labelledby="aso-filters">
   <div class="section-heading">
     <h2 id="aso-filters">{{ icon('filter') }} Filtros</h2>
-    {% if company is not none or branch is not none or type_filter or status or expiration_from or expiration_to %}
+    {% if company is not none or branch is not none or type_filter or status or expiration_from or expiration_to or (aso_view == 'controle') %}
     <a class="btn btn-ghost btn-sm" href="/asos">{{ icon('x', 'app-icon app-icon-sm') }} Limpar filtros</a>
     {% else %}
     <span class="section-meta">Selecione uma empresa para consultar os atestados</span>
@@ -81,6 +81,13 @@
       <label class="form-label" for="expiration_to">Vencimento até</label>
       <input class="form-control" id="expiration_to" type="date" name="expiration_to" value="{{ expiration_to or '' }}">
     </div>
+    <div>
+      <label class="form-label" for="view">Visualização</label>
+      <select class="form-select" id="view" name="view">
+        <option value="historico" {% if aso_view != 'controle' %}selected{% endif %}>Histórico completo</option>
+        <option value="controle" {% if aso_view == 'controle' %}selected{% endif %}>Controle atual (último por tipo)</option>
+      </select>
+    </div>
     <div class="filter-actions">
       <button class="btn btn-primary filter-submit" type="submit">{{ icon('filter', 'app-icon app-icon-sm') }} Aplicar filtros</button>
     </div>
@@ -102,6 +109,7 @@
           <th>Empresa</th>
           <th>Funcionário</th>
           <th>Tipo de ASO</th>
+          <th>Realização</th>
           <th>Vencimento</th>
           <th>Situação funcional</th>
           <th>Situação do ASO</th>
@@ -113,13 +121,14 @@
           <td><span class="cell-strong">{{ row.company }}</span></td>
           <td>{{ row.employee }}</td>
           <td>{{ type_label(row.type) }}</td>
+          <td>{{ row.exam_date.strftime('%d/%m/%Y') if row.get('exam_date') else 'Informação ausente' }}</td>
           <td>{{ row.expiration.strftime('%d/%m/%Y') if row.expiration else 'Informação ausente' }}</td>
           <td>{{ badge(row.functional_status) }}</td>
           <td>{{ badge(row.status) }}</td>
         </tr>
       {% else %}
         <tr>
-          <td colspan="6">
+          <td colspan="7">
             <div class="empty-state">
               <span class="empty-state-icon">{{ icon('heart', 'app-icon app-icon-lg') }}</span>
               {% if company is none %}

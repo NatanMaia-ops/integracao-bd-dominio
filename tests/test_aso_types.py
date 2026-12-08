@@ -205,7 +205,7 @@ class TableReader(HTMLParser):
             self.cells.append("".join(self.cell).strip())
             self.cell = None
         if tag == "tr":
-            if len(self.cells) == 6:
+            if len(self.cells) == 7:
                 self.rows.append(tuple(self.cells))
             self.cells = []
 
@@ -351,6 +351,7 @@ def test_html_pdf_complete_rows_multiplicity_and_canonical_links(typed_client, v
             row["company"],
             row["employee"],
             type_label(row["type"]),
+            "Informação ausente",
             row["expiration"].isoformat(),
             row["functional_status"],
             "vencido",
@@ -358,7 +359,7 @@ def test_html_pdf_complete_rows_multiplicity_and_canonical_links(typed_client, v
         for row in expected
     ]
     displayed_cells = [
-        (*row[:3], date.fromisoformat(row[3]).strftime("%d/%m/%Y"), *row[4:])
+        (*row[:4], date.fromisoformat(row[4]).strftime("%d/%m/%Y"), *row[5:])
         for row in cells
     ]
     assert Counter(parsed.rows) == Counter(displayed_cells)
@@ -368,12 +369,13 @@ def test_html_pdf_complete_rows_multiplicity_and_canonical_links(typed_client, v
                 company
                 + employee
                 + label
+                + exam_date
                 + date.fromisoformat(expiration).strftime("%d/%m/%Y")
                 + status
                 + functional
             ).split()
         )
-        for company, employee, label, expiration, functional, status in cells
+        for company, employee, label, exam_date, expiration, functional, status in cells
     )
     for block, count in blocks.items():
         assert text.count(block) == count

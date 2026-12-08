@@ -8,6 +8,7 @@ FUNCTIONAL_STATUSES = frozenset({"ativo", "afastado", "desligado", "desconhecida
 UNKNOWN_EXPIRED_STATUS = "situação funcional desconhecida"
 OPEN_VACATION_STATUS_CODE = 1
 CLOSED_VACATION_STATUS_CODES = frozenset({3})
+ASO_VIEW_MODES = frozenset({"historico", "controle"})
 
 
 def validate_full_aso_mode(value):
@@ -47,6 +48,38 @@ def aso_status(row, today):
     if expiration <= today + timedelta(days=30):
         return "próximo do vencimento"
     return "fora da janela"
+
+
+def normalize_aso_view(value) -> str:
+    if value is None or value == "":
+        return "historico"
+    if type(value) is not str or value not in ASO_VIEW_MODES:
+        raise ValueError("Modo de visualização de ASO inválido")
+    return value
+
+
+def select_latest_aso_per_type(rows, *, type_identity_fn):
+    """Seleciona o exame mais recente por vínculo e mesmo tipo, sem presumir equivalência entre tipos."""
+    latest: dict[tuple, dict] = {}
+    for row in rows:
+        raw_id = row.get("id")
+        if isinstance(raw_id, tuple) and len(raw_id) >= 2:
+            employee_key = raw_id[:2]
+        else:
+            employee_key = (row.get("company_id"), row.get("employee"))
+        group_key = (employee_key, type_identity_fn(row.get("type")))
+        exam_date = row.get("exam_date")
+        expiration = row.get("expiration")
+        sort_key = (
+            exam_date if _is_valid_date(exam_date) else date.min,
+            expiration if _is_valid_date(expiration) else date.min,
+            str(raw_id),
+        )
+        current = latest.get(group_key)
+        if current is None or sort_key > current[0]:
+            latest[group_key] = (sort_key, row)
+    selected_ids = {id(item[1]) for item in latest.values()}
+    return [row for row in rows if id(row) in selected_ids]
 
 
 def vacation_group(row):

@@ -1,10 +1,15 @@
-"""Identidade e apresentação de tipos de ASO, sem interpretar códigos do Domínio."""
+"""Identidade e apresentação de tipos de ASO, preservando códigos desconhecidos."""
 
 import json
 import re
 import sys
 
 from integracao_bd_dominio.limits import data_limits
+
+HOMOLOGATED_ASO_TYPES = {
+    1: "Admissional",
+    2: "Periódico",
+}
 
 
 class ASOTypeFilterError(ValueError):
@@ -80,7 +85,7 @@ def type_label(value):
     if kind == "missing":
         return "Código não informado (ausente)"
     if kind == "int":
-        return f"Código numérico: {original}"
+        return HOMOLOGATED_ASO_TYPES.get(original, f"Código numérico: {original}")
     if original == "":
         return "Texto vazio"
     return f"Texto: {json.dumps(original, ensure_ascii=False)}"

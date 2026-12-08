@@ -97,7 +97,10 @@ def test_absent_and_empty_filters_match_unfiltered_html_and_pdf(
     assert response.status_code == 200
     assert_people(response.text, people)
     form = FilterForm(response.text)
-    assert all(value == "" for value in form.fields.values())
+    assert all(
+        value == ("historico" if key == "view" else "")
+        for key, value in form.fields.items()
+    )
     assert parse_qs(urlsplit(form.export_url).query, keep_blank_values=True) == {
         key: [value]
         for key, value in (
@@ -150,7 +153,9 @@ def test_individual_and_combined_filters_preserve_form_and_pdf(
     if kind == "vacations":
         params.update(reference_date="")
     if kind == "asos":
-        params.update(type_key="", expiration_from="", expiration_to="")
+        params.update(
+            type_key="", expiration_from="", expiration_to="", view="historico"
+        )
     params.update(filters)
     response = client.get(f"/{kind}", params=params)
     assert response.status_code == 200

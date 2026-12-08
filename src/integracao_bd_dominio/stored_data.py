@@ -118,6 +118,7 @@ class StoredSource:
                     ]
                 ),
                 "type": row["tipo"],
+                "exam_date": _date(row.get("data")),
                 "expiration": _date(row["data_vencimento"]),
             }
             for row in snapshot["certificates"]

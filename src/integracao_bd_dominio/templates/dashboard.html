@@ -22,6 +22,13 @@
       {% endfor %}
     </select>
   </div>
+  <div>
+    <label class="form-label" for="dashboard-view">Visualização de ASO</label>
+    <select class="form-select" id="dashboard-view" name="view">
+      <option value="historico" {% if aso_view != 'controle' %}selected{% endif %}>Histórico completo</option>
+      <option value="controle" {% if aso_view == 'controle' %}selected{% endif %}>Controle atual (último por tipo)</option>
+    </select>
+  </div>
   <button class="btn btn-primary" type="submit">{{ icon('filter', 'app-icon app-icon-sm') }} Aplicar</button>
   <span class="hint">Empresas e férias são consolidadas; indicadores de ASO dependem da empresa selecionada.</span>
 </form>
@@ -51,7 +58,7 @@
   {% endif %}
 
   {% if 'asos' in request.state.allowed_modules %}
-  <a class="metric-card" href="/asos?{% if company is not none %}company={{ company }}&amp;{% endif %}status=vencido">
+  <a class="metric-card" href="/asos?{% if company is not none %}company={{ company }}&amp;{% endif %}{% if aso_view == 'controle' %}view=controle&amp;{% endif %}status=vencido">
     <div class="metric-top">
       <span class="metric-label">ASOs vencidos</span>
       <span class="metric-icon metric-red">{{ icon('alert') }}</span>
@@ -60,7 +67,7 @@
     <span class="metric-foot"><span>{{ 'Empresa selecionada' if company is not none else 'Selecione uma empresa' }}</span>{{ icon('chevron-right') }}</span>
   </a>
 
-  <a class="metric-card" href="/asos?{% if company is not none %}company={{ company }}&amp;{% endif %}status=pr%C3%B3ximo+do+vencimento">
+  <a class="metric-card" href="/asos?{% if company is not none %}company={{ company }}&amp;{% endif %}{% if aso_view == 'controle' %}view=controle&amp;{% endif %}status=pr%C3%B3ximo+do+vencimento">
     <div class="metric-top">
       <span class="metric-label">ASOs próximos do vencimento</span>
       <span class="metric-icon metric-sky">{{ icon('heart') }}</span>
