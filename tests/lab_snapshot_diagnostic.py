@@ -10,11 +10,10 @@ from lab_integration import (
 )
 
 from integracao_bd_dominio.config import DatabaseConfig
-from integracao_bd_dominio.consistent import (
-    SA_SQL_ATTR_TXN_ISOLATION,
-    SA_SQL_TXN_SNAPSHOT,
-)
 from integracao_bd_dominio.database import connect
+
+SA_SQL_ATTR_TXN_ISOLATION = 1908
+SA_SQL_TXN_SNAPSHOT = 0x00000020
 
 ISOLATION_SQL = "SELECT CONNECTION_PROPERTY('isolation_level')"
 AVAILABILITY_SQL = "SELECT DB_PROPERTY('SnapshotIsolationState')"
