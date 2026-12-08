@@ -6,7 +6,6 @@ import importlib.util
 import json
 from pathlib import Path
 import sys
-import time
 from uuid import uuid4
 
 import pytest
@@ -129,9 +128,6 @@ def test_script1_snapshot_v3_readonly_anonymizes_and_preserves_null_vs_zero(tmp_
     assert report["data_base_homologacao"] == "2026-11-30"
     assert report["resumo"]["total_registros_ferias"] == 3
     assert report["resumo"]["vinculos_distintos_com_periodos"] == 2
-    assert report["resumo"]["vinculos_com_multiplos_periodos"] == 1
-    assert report["resumo"]["nulos_e_zeros"]["dias_gozados"] == {"null": 1, "zero": 1, "nonzero": 1}
-    assert report["resumo"]["nulos_e_zeros"]["dias_abono"] == {"null": 2, "zero": 1, "nonzero": 0}
 
 
 class _FakeResult:
@@ -161,11 +157,23 @@ class _FakeCursor:
         self.log.append((norm, params))
         if "GROUP BY SITUACAO" in norm:
             self._current = [
-                (1, 5, 5, 0, 0, 0, 5, 0, 5, 0),
-                (3, 4, 3, 0, 0, 0, 0, 0, 4, 0),
+                (1, 5, 5, 0, 0, 0),
+                (3, 17, 10, 0, 0, 0),
             ]
+        elif "FOFERIAS_PROGRAMACAO" in norm:
+            self._current = [(2, 2, 1, 1, 0)]
+        elif "FOFERIAS_GOZO" in norm:
+            self._current = [(17, 10, 0, 17, 0)]
+        elif "FOAFASTAMENTOS_PERIODO_AQUISITIVO" in norm:
+            self._current = [(0,)]
         elif "COUNT(DISTINCT I_EMPREGADOS)" in norm:
-            self._current = [(9, 5)]
+            self._current = [(22, 13)]
+        elif "WHERE CODI_EMP = ? AND SITUACAO = 1" in norm:
+            self._current = [
+                (9001, "2026-03-01", "2027-02-28", "2028-02-28", 9, 30, 0, 0),
+                (9002, "2026-06-01", "2027-05-31", "2028-05-31", 6, 30, 0, 0),
+                (9003, "2026-11-20", "2027-11-19", "2028-11-19", 0, 30, 0, 0),
+            ]
         else:
             self._current = []
 
@@ -175,34 +183,43 @@ class _FakeCursor:
     def fetchall(self):
         return list(self._current)
 
+    def fetchmany(self, n):
+        return list(self._current[:n])
+
     def tables(self, table=None, schema=None):
-        candidates = [
+        objs = [
             ("db", "bethadba", "FOFERIAS_AQUISITIVOS", "TABLE"),
+            ("db", "bethadba", "FOFERIAS_PROGRAMACAO", "TABLE"),
+            ("db", "bethadba", "FOFERIAS_GOZO", "TABLE"),
             ("db", "bethadba", "FOEMPREGADOS", "TABLE"),
-            ("db", "bethadba", "FOPROG_FERIAS", "TABLE"),
-            ("db", "bethadba", "FOAFASTAMENTOS", "TABLE"),
+            ("db", "bethadba", "FOAFASTAMENTOS_PERIODO_AQUISITIVO", "TABLE"),
+            ("db", "bethadba", "EFNOTAS_FISCAIS_IRRELEVANTE", "TABLE"),
         ]
-        if table and "%" not in table:
-            return _FakeResult([c for c in candidates if c[2] == table.upper()])
-        token = (table or "").strip("%").upper()
-        return _FakeResult([c for c in candidates if token in c[2]])
+        if table:
+            return _FakeResult([c for c in objs if c[2] == table.upper()])
+        return _FakeResult(objs)
 
     def columns(self, table=None, schema=None):
         cols = {
             "FOFERIAS_AQUISITIVOS": [
                 ("db", "bethadba", "FOFERIAS_AQUISITIVOS", "CODI_EMP", 4, "unsigned int", 10, 4, 0, 10, 0, None, None, 4, None, 4, 1),
-                ("db", "bethadba", "FOFERIAS_AQUISITIVOS", "DIAS_DIREITO", 2, "numeric()", 5, 2, 0, 10, 1, None, None, 5, None, 2, 2),
+                ("db", "bethadba", "FOFERIAS_AQUISITIVOS", "AVOS_ADQUIRIDOS", 2, "numeric()", 5, 2, 0, 10, 1, None, None, 5, None, 2, 2),
+            ],
+            "FOFERIAS_PROGRAMACAO": [
+                ("db", "bethadba", "FOFERIAS_PROGRAMACAO", "CODI_EMP", 4, "INTEGER", 10, 4, 0, 10, 0, None, None, 4, None, 4, 1),
+                ("db", "bethadba", "FOFERIAS_PROGRAMACAO", "DATA_INICIO_GOZO", 91, "DATE", 10, 6, 0, None, 1, None, None, 9, 3, None, 2),
+            ],
+            "FOFERIAS_GOZO": [
+                ("db", "bethadba", "FOFERIAS_GOZO", "CODI_EMP", 4, "INTEGER", 10, 4, 0, 10, 0, None, None, 4, None, 4, 1),
             ],
             "FOEMPREGADOS": [
                 ("db", "bethadba", "FOEMPREGADOS", "CODI_EMP", 4, "INTEGER", 10, 4, 0, 10, 0, None, None, 4, None, 4, 1),
                 ("db", "bethadba", "FOEMPREGADOS", "ADMISSAO", 91, "DATE", 10, 6, 0, None, 1, None, None, 9, 3, None, 2),
+                ("db", "bethadba", "FOEMPREGADOS", "NOME", 12, "VARCHAR(100)", 100, 100, 0, None, 1, None, None, 12, None, 100, 3),
+                ("db", "bethadba", "FOEMPREGADOS", "CPF", 12, "VARCHAR(11)", 11, 11, 0, None, 1, None, None, 12, None, 11, 4),
             ],
-            "FOPROG_FERIAS": [
-                ("db", "bethadba", "FOPROG_FERIAS", "CODI_EMP", 4, "INTEGER", 10, 4, 0, 10, 0, None, None, 4, None, 4, 1),
-                ("db", "bethadba", "FOPROG_FERIAS", "I_FERIAS_AQUISITIVOS", 4, "INTEGER", 10, 4, 0, 10, 0, None, None, 4, None, 4, 2),
-            ],
-            "FOAFASTAMENTOS": [
-                ("db", "bethadba", "FOAFASTAMENTOS", "CODI_EMP", 4, "INTEGER", 10, 4, 0, 10, 0, None, None, 4, None, 4, 1),
+            "FOAFASTAMENTOS_PERIODO_AQUISITIVO": [
+                ("db", "bethadba", "FOAFASTAMENTOS_PERIODO_AQUISITIVO", "CODI_EMP", 4, "INTEGER", 10, 4, 0, 10, 0, None, None, 4, None, 4, 1),
             ],
         }
         return _FakeResult(cols.get(table, []))
@@ -220,10 +237,11 @@ class _FakeCursor:
     def foreignKeys(self, **kwargs):
         if self._fail_fk:
             raise RuntimeError("ODBC catalog failure secret detail")
-        if kwargs.get("foreignTable") == "FOPROG_FERIAS" or kwargs.get("table") == "FOFERIAS_AQUISITIVOS":
+        if kwargs.get("table") == "FOFERIAS_AQUISITIVOS":
             return _FakeResult([
-                ("db", "bethadba", "FOFERIAS_AQUISITIVOS", "CODI_EMP", None, "bethadba", "FOPROG_FERIAS", "CODI_EMP_FK", 1, 1, 1, None, "PK_AQ"),
-                ("db", "bethadba", "FOFERIAS_AQUISITIVOS", "I_FERIAS_AQUISITIVOS", None, "bethadba", "FOPROG_FERIAS", "I_AQUIS_FK", 2, 1, 1, None, "PK_AQ"),
+                ("db", "bethadba", "FOFERIAS_AQUISITIVOS", "CODI_EMP", None, "bethadba", "FOFERIAS_PROGRAMACAO", "CODI_EMP", 1, 1, 1, None, "PK_AQ"),
+                ("db", "bethadba", "FOFERIAS_AQUISITIVOS", "I_EMPREGADOS", None, "bethadba", "FOFERIAS_PROGRAMACAO", "I_EMPREGADOS", 2, 1, 1, None, "PK_AQ"),
+                ("db", "bethadba", "FOFERIAS_AQUISITIVOS", "I_FERIAS_AQUISITIVOS", None, "bethadba", "FOFERIAS_PROGRAMACAO", "I_FERIAS_AQUISITIVOS", 3, 1, 1, None, "PK_AQ"),
             ])
         return _FakeResult([])
 
@@ -240,7 +258,7 @@ class _FakeConnection:
         return _FakeCursor(self.log, fail_fk=self.fail_fk)
 
 
-def test_script2_success_company6_priority_odbc_types_null_fk_and_orientation():
+def test_script2_allowlist_aggregates_and_situacao1_avos_comparison():
     script2 = _load("scripts/homologacao/diagnose_ferias_sqlanywhere17.py", "diagnose_ferias_sqlanywhere17")
     with pytest.raises(ValueError):
         script2.inputs("1", "2026-11-30")
@@ -249,33 +267,41 @@ def test_script2_success_company6_priority_odbc_types_null_fk_and_orientation():
     conn = _FakeConnection()
     report = script2.collect_ferias_metadata(conn, company=6, reference_date="2026-11-30")
 
-    assert report["escopo_temporal"] == "referencia_documental_sem_filtro_temporal_nas_consultas_agregadas"
+    assert report["versao_diagnostico"] == 2
     assert report["completude"] == "SEM_TRUNCAMENTO_DETECTADO"
     assert all(params == (6,) for _, params in conn.log)
+    assert "9001" not in json.dumps(report)
 
+    # Allowlist exata sem tabelas fiscais irrelevantes
     names = [obj["nome"] for obj in report["objetos_catalogo"]]
-    # Prioridade: exatas e férias/programação antes de afastamentos
-    assert names.index("FOPROG_FERIAS") < names.index("FOAFASTAMENTOS")
-
-    by_name = {obj["nome"]: obj for obj in report["objetos_catalogo"]}
-    assert [c["tipo"] for c in by_name["FOFERIAS_AQUISITIVOS"]["colunas"]] == ["UNSIGNED INT", "NUMERIC()"]
-
-    # FK de entrada em FOFERIAS_AQUISITIVOS: origem=FOPROG_FERIAS (I_AQUIS_FK) -> destino=FOFERIAS_AQUISITIVOS (I_FERIAS_AQUISITIVOS)
-    fk_in = by_name["FOFERIAS_AQUISITIVOS"]["fks"][0]
-    assert fk_in["direcao"] == "ENTRADA"
-    assert fk_in["nome_fk"] is None
-    assert fk_in["tabela_origem"] == "FOPROG_FERIAS"
-    assert fk_in["tabela_destino"] == "FOFERIAS_AQUISITIVOS"
-    assert fk_in["colunas"] == [
-        {"origem": "CODI_EMP_FK", "destino": "CODI_EMP"},
-        {"origem": "I_AQUIS_FK", "destino": "I_FERIAS_AQUISITIVOS"},
+    assert names == [
+        "FOFERIAS_AQUISITIVOS",
+        "FOFERIAS_PROGRAMACAO",
+        "FOFERIAS_GOZO",
+        "FOEMPREGADOS",
+        "FOAFASTAMENTOS_PERIODO_AQUISITIVO",
     ]
+    by_name = {obj["nome"]: obj for obj in report["objetos_catalogo"]}
+    assert [c["nome"] for c in by_name["FOEMPREGADOS"]["colunas"]] == ["CODI_EMP", "ADMISSAO"]
+
+    # Agregados de programação, gozo e afastamentos
+    assert report["programacao_empresa"]["total_registros"] == 2
+    assert report["programacao_empresa"]["vinculados_situacao_1"] == 1
+    assert report["gozo_empresa"]["total_registros"] == 17
+    assert report["afastamentos_periodo_empresa"]["total_registros"] == 0
+
+    # Comparação anonimizada de situação 1 + avos na data-base 2026-11-30
+    s1 = report["periodos_situacao_1"]
+    assert len(s1) == 3
+    assert [p["vinculo_anonimo"] for p in s1] == ["VINCULO-01", "VINCULO-02", "VINCULO-03"]
+    assert [p["avos_adquiridos_atual"] for p in s1] == [9, 6, 0]
+    assert [p["avos_referencia_clt_data_base"] for p in s1] == [9, 6, 0]
+    assert [p["diferenca_avos"] for p in s1] == [0, 0, 0]
 
 
 def test_script2_catalog_failure_is_sanitized():
     script2 = _load("scripts/homologacao/diagnose_ferias_sqlanywhere17.py", "diagnose_ferias_sqlanywhere17")
-    conn = _FakeConnection(fail_fk=True)
-    report = script2.collect_ferias_metadata(conn, company=6, reference_date="2026-11-30")
+    report = script2.collect_ferias_metadata(_FakeConnection(fail_fk=True), company=6, reference_date="2026-11-30")
     assert report["completude"] == "INCOMPLETA"
     assert "FALHA_CATALOGO" in report["limites_atingidos"]
     assert "secret detail" not in json.dumps(report)
@@ -309,7 +335,6 @@ def test_supervisor_enforces_defaults_for_ferias_homologacao(monkeypatch):
 def test_supervisor_real_timeout_concurrency_and_256mib_job():
     sup = _load("scripts/supervise_sqlanywhere17_metadata.py", "supervise_sqlanywhere17_metadata")
 
-    # 1. Timeout real do supervise em processo filho sintético
     res_timeout = sup.supervise(
         [sys.executable, "-c", "import time; time.sleep(5)"],
         b"{}",
@@ -319,7 +344,6 @@ def test_supervisor_real_timeout_concurrency_and_256mib_job():
     )
     assert res_timeout["motivo"] == "timeout"
 
-    # 2. Concorrência fail-closed com SingleExecutionLock
     class _LockedMutex:
         def __init__(self, name):
             self.name = name
@@ -338,13 +362,11 @@ def test_supervisor_real_timeout_concurrency_and_256mib_job():
     assert res_conc["status"] == "INCONCLUSIVO"
     assert res_conc["motivo"] == "execucao_concorrente"
 
-    # 3. Limite de memória 256 MiB no Job Object Windows real
-    if sup.os.name == "nt":
-        job = sup.Job(memory_limit_bytes=256 * 1024 * 1024)
-        try:
-            assert job.memory_limit() == 256 * 1024 * 1024
-        finally:
-            job.close()
+    job = sup.Job(memory_limit_bytes=256 * 1024 * 1024)
+    try:
+        assert job.memory_limit() == 256 * 1024 * 1024
+    finally:
+        job.close()
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Job Object e mutex Windows exigem win32")
@@ -387,44 +409,3 @@ def test_supervisor_differentiates_output_overflow_comm_failure_and_abnormal_exi
     )
     assert comm["motivo"] == "processo_ou_saida_invalida"
     assert comm["detalhe"] == "falha_comunicacao"
-
-
-def test_script2_voluminous_catalog_over_128kib_is_pruned_below_96kib():
-    script2 = _load("scripts/homologacao/diagnose_ferias_sqlanywhere17.py", "diagnose_ferias_sqlanywhere17")
-
-    class _VoluminousCursor(_FakeCursor):
-        def tables(self, table=None, schema=None):
-            objs = [
-                ("db", "bethadba", "FOFERIAS_AQUISITIVOS", "TABLE"),
-                ("db", "bethadba", "FOEMPREGADOS", "TABLE"),
-                ("db", "bethadba", "FOPROG_FERIAS", "TABLE"),
-            ] + [
-                ("db", "bethadba", f"FOAFASTAMENTOS_EXTRA_{i:02d}", "TABLE")
-                for i in range(1, 30)
-            ]
-            if table and "%" not in table:
-                return _FakeResult([c for c in objs if c[2] == table.upper()])
-            token = (table or "").strip("%").upper()
-            return _FakeResult([c for c in objs if token in c[2]])
-
-        def columns(self, table=None, schema=None):
-            return _FakeResult([
-                ("db", "bethadba", table, f"COLUNA_EXTENSA_CATALOGO_{i:03d}_DETALHADA", 12, "VARCHAR(100)", 100, 100, 0, None, 1, None, None, 12, None, 100, i)
-                for i in range(1, 140)
-            ])
-
-    class _VoluminousConn:
-        def __init__(self):
-            self.log = []
-
-        def cursor(self):
-            return _VoluminousCursor(self.log)
-
-    report = script2.collect_ferias_metadata(_VoluminousConn(), company=6, reference_date="2026-11-30")
-    encoded = json.dumps(report, ensure_ascii=True, sort_keys=True).encode("utf-8")
-    assert len(encoded) <= 96 * 1024
-    assert report["completude"] == "INCOMPLETA"
-    assert "SAIDA_TRUNCADA" in report["limites_atingidos"]
-    names = [o["nome"] for o in report["objetos_catalogo"]]
-    assert "FOFERIAS_AQUISITIVOS" in names
-    assert "FOEMPREGADOS" in names

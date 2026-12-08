@@ -1,4 +1,4 @@
-"""Diagnóstico complementar de Férias no SQL Anywhere 17 (coletor supervisionado).
+"""Diagnóstico complementar de Férias no SQL Anywhere 17 (allowlist exata via ShMem).
 
 Executado exclusivamente através do modo autorizado `diagnosticar-ferias-homologacao`
 de `scripts/supervise_sqlanywhere17_metadata.py` (mutex obrigatório fail-closed,
@@ -10,8 +10,9 @@ SET TEMPORARY OPTION ou alterações de atributos da conexão.
 """
 from __future__ import annotations
 
+import calendar
+from datetime import date, datetime
 import json
-from datetime import date
 import re
 import sys
 
@@ -19,33 +20,39 @@ OWNER = "bethadba"
 APPROVED_COMPANIES = frozenset({6})
 DEFAULT_COMPANY = 6
 DEFAULT_REFERENCE_DATE = "2026-11-30"
-TEMPORAL_SCOPE_NOTE = "referencia_documental_sem_filtro_temporal_nas_consultas_agregadas"
+TEMPORAL_SCOPE_NOTE = (
+    "AVOS_ADQUIRIDOS e os totais agregados refletem o estado atual do banco; "
+    "a data-base 2026-11-30 e usada apenas como referencia analitica comparativa."
+)
 
+# Allowlist exata de tabelas relevantes para homologação funcional de Férias.
 EXACT_TABLES = (
     "FOFERIAS_AQUISITIVOS",
+    "FOFERIAS_PROGRAMACAO",
+    "FOFERIAS_GOZO",
     "FOEMPREGADOS",
+    "FOAFASTAMENTOS_PERIODO_AQUISITIVO",
 )
-# Prioridade explícita: férias e programação antes de tokens complementares.
-PRIMARY_TOKENS = (
-    "FERIAS",
-    "PROG",
-    "GOZO",
-    "PARC",
-)
-SECONDARY_TOKENS = (
-    "FALTA",
-    "AFAST",
-    "ADMISS",
-    "AVISO",
-    "SOLIC",
-)
-ALL_TOKENS = PRIMARY_TOKENS + SECONDARY_TOKENS
-ADMISSION_COLUMN_HINTS = ("ADMIS", "DATA_ADMIS", "DT_ADMIS", "INICIO", "VINCUL")
 
-MAX_OBJECTS = 25
+# Em FOEMPREGADOS coletamos apenas colunas relevantes de vínculo/admissão/filial.
+FOEMPREGADOS_RELEVANT_COLUMNS = frozenset({
+    "CODI_EMP",
+    "I_EMPREGADOS",
+    "I_FILIAIS",
+    "ADMISSAO",
+    "DATA_ADMISSAO",
+    "DT_ADMISSAO",
+    "DATA_RESCISAO",
+    "RESCISAO",
+    "SITUACAO",
+    "TIPO_CONTR",
+    "VINCULO",
+})
+
 MAX_COLUMNS = 160
 MAX_PK = 32
 MAX_FK = 128
+MAX_PERIODS_S1 = 100
 MAX_REPORT_BYTES = 96 * 1024  # 96 KiB (margem segura abaixo de MAX_OUTPUT=128 KiB)
 
 _IDENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_$]{0,127}")
@@ -73,6 +80,61 @@ def _type_name(value) -> str:
     if not cleaned or not _TYPE_RE.fullmatch(cleaned):
         return "DESCONHECIDO"
     return cleaned.upper()
+
+
+def _to_iso_date(value) -> str | None:
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        return value.date().isoformat()
+    if isinstance(value, date):
+        return value.isoformat()
+    if isinstance(value, str):
+        return date.fromisoformat(value[:10]).isoformat()
+    raise ValueError("Tipo de data inválido")
+
+
+def _to_number(value):
+    if value is None:
+        return None
+    if type(value) is int:
+        return value
+    return float(value)
+
+
+def _reference_avos_clt(data_inicio_iso: str | None, data_fim_iso: str | None, ref_date: date) -> int | None:
+    """Referência analítica de avos adquiridos entre data_inicio e min(data_fim, data_base)."""
+    if not data_inicio_iso:
+        return None
+    start = date.fromisoformat(data_inicio_iso)
+    if start > ref_date:
+        return 0
+    end = min(date.fromisoformat(data_fim_iso), ref_date) if data_fim_iso else ref_date
+    if end < start:
+        return 0
+
+    avos = 0
+    cursor_year, cursor_month = start.year, start.month
+    while True:
+        last_day = calendar.monthrange(cursor_year, cursor_month)[1]
+        m_start = date(cursor_year, cursor_month, min(start.day, last_day))
+        if m_start > end:
+            break
+        # Próximo marco mensal (mesmo dia do mês seguinte - 1 dia, limitado ao fim)
+        next_month = cursor_month + 1
+        next_year = cursor_year + (1 if next_month > 12 else 0)
+        if next_month > 12:
+            next_month = 1
+        next_last = calendar.monthrange(next_year, next_month)[1]
+        m_end_exclusive = date(next_year, next_month, min(start.day, next_last))
+        effective_end = min(end, date.fromordinal(m_end_exclusive.toordinal() - 1))
+        days_worked = (effective_end - m_start).days + 1
+        if days_worked >= 15:
+            avos += 1
+        if avos >= 12 or effective_end >= end:
+            break
+        cursor_year, cursor_month = next_year, next_month
+    return min(avos, 12)
 
 
 def inputs(raw_company: str, raw_date: str | None) -> tuple[int, date]:
@@ -120,15 +182,11 @@ def _mark_truncated(report: dict, reason: str = "SAIDA_TRUNCADA") -> None:
 
 
 def _fit_report(report: dict) -> None:
-    """Garante que o JSON serializado permaneça abaixo de 96 KiB, podando do menor para o maior peso."""
+    """Garante que o JSON serializado permaneça abaixo de 96 KiB."""
     if _encoded_size(report) <= MAX_REPORT_BYTES:
         return
     _mark_truncated(report)
     objects = report["objetos_catalogo"]
-    # 1. Remove objetos de menor prioridade (do final da lista ordenada) preservando as 2 tabelas base se possível.
-    while len(objects) > 2 and _encoded_size(report) > MAX_REPORT_BYTES:
-        objects.pop()
-    # 2. Se ainda exceder 96 KiB, poda FKs e colunas excedentes nos objetos restantes (do último para o primeiro).
     for obj in reversed(objects):
         if _encoded_size(report) <= MAX_REPORT_BYTES:
             break
@@ -136,18 +194,20 @@ def _fit_report(report: dict) -> None:
             obj["fks"] = []
         while obj.get("colunas") and _encoded_size(report) > MAX_REPORT_BYTES:
             obj["colunas"].pop()
-    # 3. Último recurso: remove objetos restantes se ainda exceder.
     while objects and _encoded_size(report) > MAX_REPORT_BYTES:
         objects.pop()
     if _encoded_size(report) > MAX_REPORT_BYTES:
         raise ValueError("Relatório excede limite máximo de 96 KiB")
 
 
-def _object_priority(entry: dict) -> tuple[int, int, str]:
-    name = entry["nome"]
-    is_exact = 0 if name in EXACT_TABLES else 1
-    is_primary = 0 if any(tok in entry["criterios"] for tok in PRIMARY_TOKENS) else 1
-    return (is_exact, is_primary, name)
+def _safe_aggregate(cursor, sql: str, params: tuple, limits_hit: list[str], label: str):
+    try:
+        cursor.execute(sql, params)
+        return cursor.fetchall()
+    except Exception:
+        if label not in limits_hit:
+            limits_hit.append(label)
+        return None
 
 
 def collect_ferias_metadata(
@@ -156,12 +216,13 @@ def collect_ferias_metadata(
     company: int = DEFAULT_COMPANY,
     reference_date: str = DEFAULT_REFERENCE_DATE,
 ) -> dict:
-    """Coleta distribuição de SITUACAO (empresa 6) e metadados de catálogo."""
+    """Coleta metadados da allowlist exata, agregados e comparação de situação 1 (empresa 6)."""
     company_id, parsed_date = inputs(str(company), reference_date)
 
     cursor = connection.cursor()
     limits_hit: list[str] = []
     try:
+        # 1. Distribuição agregada em FOFERIAS_AQUISITIVOS (codi_emp = 6)
         cursor.execute(
             """
             SELECT
@@ -183,12 +244,8 @@ def collect_ferias_metadata(
                 COUNT(*) AS quantidade,
                 COUNT(DISTINCT I_EMPREGADOS) AS empregados_distintos,
                 SUM(CASE WHEN DIAS_DIREITO IS NULL THEN 1 ELSE 0 END) AS dias_direito_nulos,
-                SUM(CASE WHEN DIAS_DIREITO = 0 THEN 1 ELSE 0 END) AS dias_direito_zeros,
                 SUM(CASE WHEN DIAS_GOZADOS IS NULL THEN 1 ELSE 0 END) AS dias_gozados_nulos,
-                SUM(CASE WHEN DIAS_GOZADOS = 0 THEN 1 ELSE 0 END) AS dias_gozados_zeros,
-                SUM(CASE WHEN DIAS_ABONO IS NULL THEN 1 ELSE 0 END) AS dias_abono_nulos,
-                SUM(CASE WHEN DIAS_ABONO = 0 THEN 1 ELSE 0 END) AS dias_abono_zeros,
-                SUM(CASE WHEN LIMITE_PARA_GOZO IS NULL THEN 1 ELSE 0 END) AS limite_para_gozo_nulos
+                SUM(CASE WHEN DIAS_ABONO IS NULL THEN 1 ELSE 0 END) AS dias_abono_nulos
             FROM bethadba.FOFERIAS_AQUISITIVOS
             WHERE CODI_EMP = ?
             GROUP BY SITUACAO
@@ -196,76 +253,173 @@ def collect_ferias_metadata(
             """,
             (company_id,),
         )
-        situacao_rows = cursor.fetchall()
         distribuicao_situacao = [
             {
                 "situacao": row[0],
                 "quantidade": int(row[1]),
                 "empregados_distintos": int(row[2]),
                 "dias_direito_nulos": int(row[3] or 0),
-                "dias_direito_zeros": int(row[4] or 0),
-                "dias_gozados_nulos": int(row[5] or 0),
-                "dias_gozados_zeros": int(row[6] or 0),
-                "dias_abono_nulos": int(row[7] or 0),
-                "dias_abono_zeros": int(row[8] or 0),
-                "limite_para_gozo_nulos": int(row[9] or 0),
+                "dias_gozados_nulos": int(row[4] or 0),
+                "dias_abono_nulos": int(row[5] or 0),
             }
-            for row in situacao_rows
+            for row in cursor.fetchall()
         ]
 
-        discovered: dict[str, dict] = {}
-        for exact in EXACT_TABLES:
-            rows = _catalog_rows(cursor.tables, MAX_OBJECTS, limits_hit, "TABELAS", table=exact, schema=OWNER)
-            if rows is None:
+        # 2. Agregados de FOFERIAS_PROGRAMACAO, FOFERIAS_GOZO e FOAFASTAMENTOS_PERIODO_AQUISITIVO (codi_emp = 6)
+        prog_rows = _safe_aggregate(
+            cursor,
+            """
+            SELECT
+                COUNT(*) AS total_registros,
+                COUNT(DISTINCT p.I_EMPREGADOS) AS empregados_distintos,
+                SUM(CASE WHEN a.SITUACAO = 1 THEN 1 ELSE 0 END) AS vinculados_situacao_1,
+                SUM(CASE WHEN a.SITUACAO IS NOT NULL AND a.SITUACAO <> 1 THEN 1 ELSE 0 END) AS vinculados_outra_situacao,
+                SUM(CASE WHEN a.I_FERIAS_AQUISITIVOS IS NULL THEN 1 ELSE 0 END) AS sem_periodo_aquisitivo
+            FROM bethadba.FOFERIAS_PROGRAMACAO p
+            LEFT JOIN bethadba.FOFERIAS_AQUISITIVOS a
+                ON p.CODI_EMP = a.CODI_EMP
+                AND p.I_EMPREGADOS = a.I_EMPREGADOS
+                AND p.I_FERIAS_AQUISITIVOS = a.I_FERIAS_AQUISITIVOS
+            WHERE p.CODI_EMP = ?
+            """,
+            (company_id,),
+            limits_hit,
+            "AGREGADO_PROGRAMACAO_INDISPONIVEL",
+        )
+        programacao_agg = (
+            {
+                "total_registros": int(prog_rows[0][0] or 0),
+                "empregados_distintos": int(prog_rows[0][1] or 0),
+                "vinculados_situacao_1": int(prog_rows[0][2] or 0),
+                "vinculados_outra_situacao": int(prog_rows[0][3] or 0),
+                "sem_periodo_aquisitivo": int(prog_rows[0][4] or 0),
+            }
+            if prog_rows
+            else None
+        )
+
+        gozo_rows = _safe_aggregate(
+            cursor,
+            """
+            SELECT
+                COUNT(*) AS total_registros,
+                COUNT(DISTINCT g.I_EMPREGADOS) AS empregados_distintos,
+                SUM(CASE WHEN a.SITUACAO = 1 THEN 1 ELSE 0 END) AS vinculados_situacao_1,
+                SUM(CASE WHEN a.SITUACAO IS NOT NULL AND a.SITUACAO <> 1 THEN 1 ELSE 0 END) AS vinculados_outra_situacao,
+                SUM(CASE WHEN a.I_FERIAS_AQUISITIVOS IS NULL THEN 1 ELSE 0 END) AS sem_periodo_aquisitivo
+            FROM bethadba.FOFERIAS_GOZO g
+            LEFT JOIN bethadba.FOFERIAS_AQUISITIVOS a
+                ON g.CODI_EMP = a.CODI_EMP
+                AND g.I_EMPREGADOS = a.I_EMPREGADOS
+                AND g.I_FERIAS_AQUISITIVOS = a.I_FERIAS_AQUISITIVOS
+            WHERE g.CODI_EMP = ?
+            """,
+            (company_id,),
+            limits_hit,
+            "AGREGADO_GOZO_INDISPONIVEL",
+        )
+        gozo_agg = (
+            {
+                "total_registros": int(gozo_rows[0][0] or 0),
+                "empregados_distintos": int(gozo_rows[0][1] or 0),
+                "vinculados_situacao_1": int(gozo_rows[0][2] or 0),
+                "vinculados_outra_situacao": int(gozo_rows[0][3] or 0),
+                "sem_periodo_aquisitivo": int(gozo_rows[0][4] or 0),
+            }
+            if gozo_rows
+            else None
+        )
+
+        afast_rows = _safe_aggregate(
+            cursor,
+            """
+            SELECT COUNT(*) AS total_registros
+            FROM bethadba.FOAFASTAMENTOS_PERIODO_AQUISITIVO
+            WHERE CODI_EMP = ?
+            """,
+            (company_id,),
+            limits_hit,
+            "AGREGADO_AFASTAMENTOS_INDISPONIVEL",
+        )
+        afast_agg = {"total_registros": int(afast_rows[0][0] or 0)} if afast_rows else None
+
+        # 3. Comparação anonimizada dos períodos em SITUACAO = 1 (codi_emp = 6)
+        cursor.execute(
+            """
+            SELECT
+                I_EMPREGADOS,
+                DATA_INICIO,
+                DATA_FIM,
+                LIMITE_PARA_GOZO,
+                AVOS_ADQUIRIDOS,
+                DIAS_DIREITO,
+                DIAS_GOZADOS,
+                DIAS_ABONO
+            FROM bethadba.FOFERIAS_AQUISITIVOS
+            WHERE CODI_EMP = ? AND SITUACAO = 1
+            ORDER BY I_EMPREGADOS, DATA_INICIO, DATA_FIM, I_FERIAS_AQUISITIVOS
+            """,
+            (company_id,),
+        )
+        s1_raw = cursor.fetchmany(MAX_PERIODS_S1 + 1)
+        if len(s1_raw) > MAX_PERIODS_S1:
+            if "PERIODOS_SITUACAO_1" not in limits_hit:
+                limits_hit.append("PERIODOS_SITUACAO_1")
+            s1_raw = s1_raw[:MAX_PERIODS_S1]
+
+        emp_ids = sorted({row[0] for row in s1_raw})
+        width = max(2, len(str(len(emp_ids))))
+        anon_map = {eid: f"VINCULO-{i:0{width}d}" for i, eid in enumerate(emp_ids, start=1)}
+
+        periodos_situacao_1 = []
+        for row in s1_raw:
+            d_ini = _to_iso_date(row[1])
+            d_fim = _to_iso_date(row[2])
+            d_lim = _to_iso_date(row[3])
+            avos_db = _to_number(row[4])
+            avos_ref = _reference_avos_clt(d_ini, d_fim, parsed_date)
+            periodos_situacao_1.append(
+                {
+                    "vinculo_anonimo": anon_map[row[0]],
+                    "data_inicio": d_ini,
+                    "data_fim": d_fim,
+                    "limite_para_gozo": d_lim,
+                    "avos_adquiridos_atual": avos_db,
+                    "avos_referencia_clt_data_base": avos_ref,
+                    "diferenca_avos": (avos_db - avos_ref) if (avos_db is not None and avos_ref is not None) else None,
+                    "dias_direito": _to_number(row[5]),
+                    "dias_gozados": _to_number(row[6]),
+                    "dias_abono": _to_number(row[7]),
+                }
+            )
+
+        # 4. Metadados de catálogo restritos à allowlist exata
+        objetos_catalogo = []
+        for name in EXACT_TABLES:
+            t_rows = _catalog_rows(cursor.tables, 5, limits_hit, "TABELAS", table=name, schema=OWNER)
+            found_kind = None
+            if t_rows:
+                for r in t_rows:
+                    if isinstance(r[1], str) and r[1].casefold() == OWNER and isinstance(r[2], str) and r[2].upper() == name:
+                        found_kind = str(r[3]).upper() if r[3] is not None else "TABLE"
+                        break
+            if found_kind is None:
                 continue
-            for r in rows:
-                if isinstance(r[1], str) and r[1].casefold() == OWNER and isinstance(r[2], str):
-                    name = _identifier(r[2])
-                    kind = str(r[3]).upper() if r[3] is not None else ""
-                    if name == exact and kind in ("TABLE", "VIEW"):
-                        entry = discovered.setdefault(
-                            name,
-                            {"nome": name, "tipo": kind, "criterios": [], "colunas": [], "pk": [], "fks": []},
-                        )
-                        if "EXATO" not in entry["criterios"]:
-                            entry["criterios"].append("EXATO")
 
-        for token in ALL_TOKENS:
-            for pattern in (f"%{token}%", f"%{token.lower()}%"):
-                rows = _catalog_rows(cursor.tables, MAX_OBJECTS, limits_hit, "TABELAS", table=pattern, schema=OWNER)
-                if rows is None:
-                    continue
-                for r in rows:
-                    if not isinstance(r[1], str) or r[1].casefold() != OWNER or not isinstance(r[2], str):
-                        continue
-                    name = _identifier(r[2])
-                    kind = str(r[3]).upper() if r[3] is not None else ""
-                    if kind not in ("TABLE", "VIEW") or token not in name:
-                        continue
-                    if name not in discovered and len(discovered) >= MAX_OBJECTS * 4:
-                        if "OBJETOS" not in limits_hit:
-                            limits_hit.append("OBJETOS")
-                        continue
-                    entry = discovered.setdefault(
-                        name,
-                        {"nome": name, "tipo": kind, "criterios": [], "colunas": [], "pk": [], "fks": []},
-                    )
-                    if token not in entry["criterios"]:
-                        entry["criterios"].append(token)
-
-        admission_columns: list[str] = []
-        ordered_entries = sorted(discovered.values(), key=_object_priority)
-        if len(ordered_entries) > MAX_OBJECTS:
-            if "OBJETOS" not in limits_hit:
-                limits_hit.append("OBJETOS")
-            ordered_entries = ordered_entries[:MAX_OBJECTS]
-        for entry in ordered_entries:
-            name = entry["nome"]
+            entry = {
+                "nome": name,
+                "tipo": found_kind,
+                "colunas": [],
+                "pk": [],
+                "fks": [],
+            }
             col_rows = _catalog_rows(cursor.columns, MAX_COLUMNS, limits_hit, "COLUNAS", table=name, schema=OWNER)
             if col_rows is not None:
                 for r in col_rows:
                     if isinstance(r[1], str) and r[1].casefold() == OWNER and isinstance(r[2], str) and r[2].upper() == name:
                         col_name = _identifier(r[3])
+                        if name == "FOEMPREGADOS" and col_name not in FOEMPREGADOS_RELEVANT_COLUMNS:
+                            continue
                         col_type = _type_name(r[5])
                         nullable = (
                             {0: "NAO_NULO", 1: "NULO_PERMITIDO"}.get(r[10], "INDETERMINADA")
@@ -276,8 +430,6 @@ def collect_ferias_metadata(
                         entry["colunas"].append(
                             {"nome": col_name, "tipo": col_type, "nulidade": nullable, "ordinal": ordinal}
                         )
-                        if name == "FOEMPREGADOS" and any(h in col_name for h in ADMISSION_COLUMN_HINTS):
-                            admission_columns.append(col_name)
 
             pk_rows = _catalog_rows(cursor.primaryKeys, MAX_PK, limits_hit, "PK", table=name, schema=OWNER)
             if pk_rows is not None:
@@ -296,16 +448,17 @@ def collect_ferias_metadata(
                 fk_rows = _catalog_rows(cursor.foreignKeys, MAX_FK, limits_hit, "FK", **args)
                 if fk_rows is None:
                     continue
-                groups: dict[tuple[str, str, str | None], list[tuple[int, str, str]]] = {}
+                groups: dict[tuple[str, str, str, str | None], list[tuple[int, str, str]]] = {}
                 for r in fk_rows:
                     if direction == "SAIDA" and (str(r[5]).casefold() != OWNER or str(r[6]).upper() != name):
                         continue
                     if direction == "ENTRADA" and (str(r[1]).casefold() != OWNER or str(r[2]).upper() != name):
                         continue
-                    # No padrão ODBC SQLForeignKeys: r[2]=PKTABLE, r[3]=PKCOLUMN, r[6]=FKTABLE, r[7]=FKCOLUMN.
                     tabela_origem = _identifier(r[6])
                     tabela_destino = _identifier(r[2])
                     other = tabela_destino if direction == "SAIDA" else tabela_origem
+                    if other not in EXACT_TABLES:
+                        continue
                     fk_name = _optional_identifier(r[11])
                     seq = r[8] if type(r[8]) is int and r[8] >= 1 else 1
                     groups.setdefault((other, tabela_origem, tabela_destino, fk_name), []).append(
@@ -325,22 +478,27 @@ def collect_ferias_metadata(
                         }
                     )
             entry["fks"] = fk_list
+            objetos_catalogo.append(entry)
 
         report = {
-            "versao_diagnostico": 1,
+            "versao_diagnostico": 2,
             "empresa": company_id,
             "data_base_homologacao": parsed_date.isoformat(),
             "escopo_temporal": TEMPORAL_SCOPE_NOTE,
             "somente_select_e_catalogo": True,
+            "allowlist_tabelas": list(EXACT_TABLES),
             "completude": "INCOMPLETA" if limits_hit else "SEM_TRUNCAMENTO_DETECTADO",
             "foferias_aquisitivos_empresa": {
                 "total_periodos": total_periodos,
                 "empregados_distintos": empregados_distintos,
                 "distribuicao_situacao": distribuicao_situacao,
             },
-            "foempregados_colunas_admissao_candidatas": sorted(set(admission_columns)),
+            "programacao_empresa": programacao_agg,
+            "gozo_empresa": gozo_agg,
+            "afastamentos_periodo_empresa": afast_agg,
+            "periodos_situacao_1": periodos_situacao_1,
             "limites_atingidos": sorted(set(limits_hit)),
-            "objetos_catalogo": ordered_entries,
+            "objetos_catalogo": objetos_catalogo,
         }
         _fit_report(report)
         validate(report, company_id, parsed_date.isoformat())
@@ -356,24 +514,32 @@ def validate(report: dict, company: int, reference_date: str) -> None:
         "data_base_homologacao",
         "escopo_temporal",
         "somente_select_e_catalogo",
+        "allowlist_tabelas",
         "completude",
         "foferias_aquisitivos_empresa",
-        "foempregados_colunas_admissao_candidatas",
+        "programacao_empresa",
+        "gozo_empresa",
+        "afastamentos_periodo_empresa",
+        "periodos_situacao_1",
         "limites_atingidos",
         "objetos_catalogo",
     }
     if type(report) is not dict or set(report) != expected_keys:
         raise ValueError("Contrato de diagnóstico inválido")
     if (
-        report["versao_diagnostico"] != 1
+        report["versao_diagnostico"] != 2
         or report["empresa"] != company
         or company not in APPROVED_COMPANIES
         or report["data_base_homologacao"] != reference_date
         or report["escopo_temporal"] != TEMPORAL_SCOPE_NOTE
         or report["somente_select_e_catalogo"] is not True
+        or report["allowlist_tabelas"] != list(EXACT_TABLES)
         or report["completude"] not in ("INCOMPLETA", "SEM_TRUNCAMENTO_DETECTADO")
     ):
         raise ValueError("Metadados de diagnóstico inválidos")
+    for obj in report["objetos_catalogo"]:
+        if obj.get("nome") not in EXACT_TABLES:
+            raise ValueError("Tabela fora da allowlist exata")
 
 
 if __name__ == "__main__":
