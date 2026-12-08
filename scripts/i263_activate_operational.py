@@ -121,6 +121,28 @@ def verify_operational_service(docker, identifier, project, name, names, network
         )
 
 
+def _operational_helper(docker, names, code, expected, **kwargs):
+    wrapped = (
+        "try:\n"
+        + "\n".join("    " + line for line in code.splitlines())
+        + "\nexcept Exception as _ibd_exc:\n"
+        + "    _ibd_msg = str(_ibd_exc)\n"
+        + "    if type(_ibd_exc) is RuntimeError and _ibd_msg and all(c in 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_' for c in _ibd_msg):\n"
+        + "        print('HELPER_FAILURE=' + _ibd_msg)\n"
+        + "    else:\n"
+        + "        print('HELPER_FAILURE=HELPER_EXECUTION_FAILED')\n"
+    )
+    output = docker.helper(names, wrapped, **kwargs)
+    lines = output.splitlines()
+    for line in lines:
+        if line.startswith("HELPER_FAILURE="):
+            code_str = line.split("=", 1)[1]
+            require(re.fullmatch(r"[A-Z0-9_]+", code_str), "HELPER_EXECUTION_FAILED")
+            raise ValueError(code_str)
+    require(expected in lines, "HELPER_EVIDENCE_MISSING")
+    print(expected, flush=True)
+
+
 def inbox_and_reception_verify_code(snapshot_id):
     return (
         COMMON
@@ -141,11 +163,16 @@ if entries:
     attempt_dir = inbox / expected_attempt
     require(stat.S_ISDIR(attempt_dir.lstat().st_mode), 'UNEXPECTED_INBOX_ENTRY_TYPE')
     files = sorted(item.name for item in attempt_dir.iterdir())
-    expected_files = sorted([
-        snapshot_id + '.snapshot.json',
-        snapshot_id + '.snapshot.json.manifest.json',
-    ])
+    snapshot_name = snapshot_id + '.snapshot.json'
+    manifest_name = snapshot_name + '.manifest.json'
+    expected_files = sorted([snapshot_name, manifest_name, 'ready'])
     require(files == expected_files, 'UNEXPECTED_INBOX_SNAPSHOT_FILES')
+    for entry_name in expected_files:
+        info = (attempt_dir / entry_name).lstat()
+        require(stat.S_ISREG(info.st_mode) and not stat.S_ISLNK(info.st_mode) and info.st_nlink == 1, 'UNEXPECTED_INBOX_ENTRY_TYPE')
+    manifest_bytes = (attempt_dir / manifest_name).read_bytes()
+    ready_bytes = (attempt_dir / 'ready').read_bytes()
+    require(1 <= len(manifest_bytes) <= 2048 and ready_bytes == manifest_bytes, 'INCONSISTENT_READY_MARKER')
 print('EXPECTED_SNAPSHOT_RECEIVED_AND_INBOX_CLEAN=PASS')
 """
     )
@@ -362,7 +389,7 @@ def execute(
         )
         wait_healthy(docker, receiver)
         require(not docker.run(*cmd, "ps", "-q", "web").strip(), "PANEL_STARTED_PREMATURELY")
-        checked_helper(
+        _operational_helper(
             docker,
             {"ingestion": names["ingestion"], "inbox": names["inbox"]},
             inbox_and_reception_verify_code(snapshot_id),

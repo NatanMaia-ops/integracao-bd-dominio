@@ -336,12 +336,25 @@ def test_inbox_guard_blocks_unexpected_snapshots_before_importer(tmp_path):
     # 1) Inbox vazia (pós-importação interrompida) com confirmação exclusiva -> PASS
     run_guard()
 
-    # 2) Apenas a tentativa autorizada com os 2 arquivos exatos -> PASS
+    # 2) Estrutura real do receptor: 3 arquivos (snapshot, manifesto e marcador ready idêntico ao manifesto) -> PASS
     att = inbox_dir / "attempt-11111111111111111111111111111111"
     att.mkdir()
+    manifest_payload = '{"snapshot_id":"78ec346f-bb4a-4a4a-a0f4-f50a13a7c409","sha256":"' + ("a" * 64) + '"}'
     (att / f"{SNAPSHOT_ID}.snapshot.json").write_text("{}", encoding="utf-8")
-    (att / f"{SNAPSHOT_ID}.snapshot.json.manifest.json").write_text("{}", encoding="utf-8")
+    (att / f"{SNAPSHOT_ID}.snapshot.json.manifest.json").write_text(manifest_payload, encoding="utf-8")
+    (att / "ready").write_text(manifest_payload, encoding="utf-8")
     run_guard()
+
+    # 2b) Marcador ready ausente -> RECUSA (UNEXPECTED_INBOX_SNAPSHOT_FILES)
+    (att / "ready").unlink()
+    with pytest.raises(RuntimeError, match="UNEXPECTED_INBOX_SNAPSHOT_FILES"):
+        run_guard()
+
+    # 2c) Marcador ready divergente do manifesto -> RECUSA (INCONSISTENT_READY_MARKER)
+    (att / "ready").write_text("divergente", encoding="utf-8")
+    with pytest.raises(RuntimeError, match="INCONSISTENT_READY_MARKER"):
+        run_guard()
+    (att / "ready").write_text(manifest_payload, encoding="utf-8")
 
     # 3) Tentativa inesperada extra na inbox -> RECUSA (UNEXPECTED_INBOX_ENTRIES)
     extra = inbox_dir / "attempt-22222222222222222222222222222222"
@@ -368,6 +381,22 @@ def test_inbox_guard_blocks_unexpected_snapshots_before_importer(tmp_path):
         conn.close()
     with pytest.raises(RuntimeError, match="EXPECTED_SNAPSHOT_NOT_EXCLUSIVE_OR_MISSING"):
         run_guard()
+
+
+def test_operational_helper_propagates_sanitized_failure_code():
+    class _HelperDocker:
+        def helper(self, _names, code, **_kw):
+            ns = {}
+            import io
+            from contextlib import redirect_stdout
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                exec(code, ns, ns)
+            return buf.getvalue()
+
+    failing_code = "raise RuntimeError('UNEXPECTED_INBOX_SNAPSHOT_FILES')"
+    with pytest.raises(ValueError, match="^UNEXPECTED_INBOX_SNAPSHOT_FILES$"):
+        activate._operational_helper(_HelperDocker(), {}, failing_code, "EXPECTED_OK")
 
 
 def test_intermediate_failure_stops_failed_service_and_recover_preserves_state(tmp_path, capsys):
