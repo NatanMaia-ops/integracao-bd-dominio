@@ -2,6 +2,7 @@
 
 import os
 from dataclasses import dataclass
+from contextlib import nullcontext
 from datetime import date
 from pathlib import Path
 
@@ -136,7 +137,7 @@ def run_sender(
             allow_v3=settings.snapshot_version == 3,
         )
     return run_daily_sender(
-        lambda: open_remote_connection(settings.database, connect_fn=connect_fn),
+        nullcontext,
         transport,
         settings.output_directory,
         extract=lambda _connection: extract_double_read(

@@ -120,8 +120,14 @@ def offline_sender(simulated, tmp_path, monkeypatch):
         approved_companies=(1,),
     )
     connection = simulated[0]
+    connection.autocommit = False
     connection.cursor.return_value.fetchone.return_value = ("snapshot",)
-    return settings, MagicMock(return_value=connection), MagicMock()
+    second_connection = MagicMock()
+    second_connection.autocommit = False
+    second_connection.cursor.return_value.fetchone.return_value = ("snapshot",)
+    connector = MagicMock(side_effect=[connection, second_connection])
+    connector._second_connection = second_connection
+    return settings, connector, MagicMock()
 
 
 def test_extract_valid_dates_nulls_codes_and_identity(simulated):
@@ -226,6 +232,8 @@ def test_end_to_end_simulated_queries_to_panel(
     transport.send.assert_called_once_with(file, data["snapshot_id"])
     simulated[0].rollback.assert_called_once()
     simulated[0].close.assert_called_once()
+    connector._second_connection.rollback.assert_called_once()
+    connector._second_connection.close.assert_called_once()
     db = tmp_path / "panel.sqlite3"
     assert import_snapshot(db, data) is True
     imported = load_snapshot(db)
@@ -305,13 +313,9 @@ def test_failed_pipeline_preserves_published_snapshot_and_sqlite(
     stored = load_snapshot(db)
     employees[0]["funcionario_nome"] = "Pessoa Sintética Nova"
     if failure == "initial_isolation":
-        connection.cursor.return_value.fetchone.return_value = ("read committed",)
+        connection.cursor.side_effect = RuntimeError("observação de isolamento indisponível")
     elif failure == "final_isolation":
-        connection.cursor.return_value.fetchone.side_effect = [
-            ("snapshot",),
-            ("snapshot",),
-            ("read committed",),
-        ]
+        connector._second_connection.cursor.side_effect = RuntimeError("observação final indisponível")
     elif failure == "rollback":
         connection.rollback.side_effect = RuntimeError("falha sintética")
     elif failure == "query":
@@ -371,6 +375,8 @@ def test_atomic_publication_failure_never_sends_or_replaces_previous(
     transport.send.assert_not_called()
     simulated[0].rollback.assert_called_once()
     simulated[0].close.assert_called_once()
+    connector._second_connection.rollback.assert_called_once()
+    connector._second_connection.close.assert_called_once()
     assert list(settings.output_directory.glob("*.snapshot.json")) == [published]
     assert published.read_bytes() == published_bytes
     assert not list(settings.output_directory.glob(".snapshot-*.tmp"))

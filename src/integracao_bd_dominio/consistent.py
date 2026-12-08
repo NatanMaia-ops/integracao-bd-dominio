@@ -14,6 +14,7 @@ import json
 import math
 import time
 from collections.abc import Callable
+from contextlib import AbstractContextManager, ExitStack
 from dataclasses import dataclass
 from typing import Any, NoReturn
 
@@ -293,11 +294,20 @@ def extract_double_read(
 
     def _run_pass(pass_number: int) -> tuple[dict, ConnectionObservation]:
         pass_code = "passada_1_falhou" if pass_number == 1 else "passada_2_falhou"
+        stack = ExitStack()
+        managed_context = False
         try:
-            connection = connection_factory()
+            resource = connection_factory()
+            if isinstance(resource, AbstractContextManager):
+                managed_context = True
+                connection = stack.enter_context(resource)
+            else:
+                connection = resource
         except DoubleReadInconclusiveError:
+            stack.close()
             raise
         except Exception:  # noqa: BLE001 - erro ODBC pode conter credenciais
+            stack.close()
             _raise_inconclusive(
                 pass_code,
                 f"Falha ao abrir conexão ODBC na passada {pass_number}.",
@@ -345,10 +355,16 @@ def extract_double_read(
                     connection.rollback()
                 except Exception:  # noqa: BLE001 - erro ODBC pode conter credenciais
                     cleanup.append("rollback_falhou")
-            try:
-                connection.close()
-            except Exception:  # noqa: BLE001 - erro ODBC pode conter credenciais
-                cleanup.append("fechamento_conexao_falhou")
+            if not managed_context:
+                try:
+                    connection.close()
+                except Exception:  # noqa: BLE001 - erro ODBC pode conter credenciais
+                    cleanup.append("fechamento_conexao_falhou")
+            else:
+                try:
+                    stack.close()
+                except Exception:  # noqa: BLE001 - erro ODBC pode conter credenciais
+                    cleanup.append("fechamento_conexao_falhou")
 
         if failure_code or cleanup:
             code = failure_code or "limpeza_falhou"
