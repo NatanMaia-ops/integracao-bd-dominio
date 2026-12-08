@@ -2,23 +2,142 @@
 {% from "components/icons.html" import icon %}
 {% from "components/status.html" import badge %}
 {% block title %}ASOs{% endblock %}
+{% block breadcrumb %}Relatório de ASOs{% endblock %}
 {% block content %}
-<div class="page-heading"><div><p class="eyebrow">RELATÓRIOS</p><h1>ASOs</h1><p class="page-subtitle">Atestados ocupacionais, vencimentos e informações ausentes.</p></div><a class="btn btn-outline-primary export-button" href="/asos.pdf?{{ export_query }}">{{ icon('download') }} Exportar PDF</a></div>
-<div class="notice notice-warning" role="alert">{{ aso_readiness }}</div>
+<div class="page-heading">
+  <div>
+    <h1>ASOs</h1>
+    <p class="page-subtitle">Atestados ocupacionais, prazos de vencimento e registros com informações ausentes.</p>
+  </div>
+  <a class="btn btn-outline-primary export-button" href="/asos.pdf?{{ export_query }}">
+    {{ icon('download', 'app-icon app-icon-sm') }} Exportar PDF
+  </a>
+</div>
+
+<div class="notice notice-warning notice-standalone" role="alert">
+  {{ icon('alert') }}
+  <span>{{ aso_readiness }}</span>
+</div>
+
 <section class="surface filter-panel" aria-labelledby="aso-filters">
-  <div class="section-heading"><h2 id="aso-filters">{{ icon('filter') }} Filtros</h2><span>Refine os resultados</span></div>
+  <div class="section-heading">
+    <h2 id="aso-filters">{{ icon('filter') }} Filtros</h2>
+    {% if company is not none or branch is not none or type_filter or status or expiration_from or expiration_to %}
+    <a class="btn btn-ghost btn-sm" href="/asos">{{ icon('x', 'app-icon app-icon-sm') }} Limpar filtros</a>
+    {% else %}
+    <span class="section-meta">Selecione uma empresa para consultar os atestados</span>
+    {% endif %}
+  </div>
   <form method="get" class="filter-grid filter-grid-asos">
-    <div><label class="form-label" for="company">Empresa</label><select class="form-select" id="company" name="company"><option value="">Selecione uma empresa</option>{% for item in companies %}<option value="{{ item.id }}" {% if company == item.id %}selected{% endif %}>{{ item.name }}</option>{% endfor %}</select></div>
-    <div><label class="form-label" for="branch">Filial</label><select class="form-select" id="branch" name="branch">{% if branch is not none and branch not in branches %}<option value="{{ branch }}" selected>Filial sem correspondência</option>{% endif %}<option value="">{% if company is none %}Selecione uma empresa primeiro{% else %}Todas, incluindo não identificadas{% endif %}</option>{% for item in branches %}<option value="{{ item }}" {% if branch == item %}selected{% endif %}>{{ item }}</option>{% endfor %}</select></div>
-    <div><label class="form-label" for="type_key">Tipo de ASO</label>{% if unmatched_type %}<input type="hidden" name="type_key" value="{{ type_filter }}">{% endif %}<select class="form-select" id="type_key" name="type_key" {% if unmatched_type %}disabled{% endif %}>{% if unmatched_type %}<option selected disabled>Filtro sem correspondência</option>{% endif %}<option value="">Todos os tipos</option>{% for item in types %}<option value="{{ item.key }}" {% if type_filter == item.key %}selected{% endif %}>{{ item.label }}</option>{% endfor %}</select>{% if unmatched_type %}<a href="/asos?{{ clear_type_query }}">Limpar filtro de tipo</a>{% endif %}</div>
-    <div><label class="form-label" for="status">Situação</label><select class="form-select" id="status" name="status"><option value="">Todas as situações</option>{% for item in ['vencido', 'vence hoje', 'próximo do vencimento', 'fora da janela', 'Sem data — revisar'] %}<option value="{{ item }}" {% if status == item %}selected{% endif %}>{{ item }}</option>{% endfor %}</select></div>
-    <div><label class="form-label" for="expiration_from">Vencimento de</label><input class="form-control" id="expiration_from" type="date" name="expiration_from" value="{{ expiration_from or '' }}"></div>
-    <div><label class="form-label" for="expiration_to">Vencimento até</label><input class="form-control" id="expiration_to" type="date" name="expiration_to" value="{{ expiration_to or '' }}"></div>
-    <button class="btn btn-primary filter-submit" type="submit">{{ icon('filter') }} Aplicar filtros</button>
+    <div>
+      <label class="form-label" for="company">Empresa</label>
+      <select class="form-select" id="company" name="company">
+        <option value="">Selecione uma empresa</option>
+        {% for item in companies %}
+        <option value="{{ item.id }}" {% if company == item.id %}selected{% endif %}>{{ item.name }}</option>
+        {% endfor %}
+      </select>
+    </div>
+    <div>
+      <label class="form-label" for="branch">Filial</label>
+      <select class="form-select" id="branch" name="branch">
+        {% if branch is not none and branch not in branches %}
+        <option value="{{ branch }}" selected>Filial sem correspondência</option>
+        {% endif %}
+        <option value="">{% if company is none %}Selecione uma empresa primeiro{% else %}Todas, incluindo não identificadas{% endif %}</option>
+        {% for item in branches %}
+        <option value="{{ item }}" {% if branch == item %}selected{% endif %}>{{ item }}</option>
+        {% endfor %}
+      </select>
+    </div>
+    <div>
+      <label class="form-label" for="type_key">Tipo de ASO</label>
+      {% if unmatched_type %}<input type="hidden" name="type_key" value="{{ type_filter }}">{% endif %}
+      <select class="form-select" id="type_key" name="type_key" {% if unmatched_type %}disabled{% endif %}>
+        {% if unmatched_type %}<option selected disabled>Filtro sem correspondência</option>{% endif %}
+        <option value="">Todos os tipos</option>
+        {% for item in types %}
+        <option value="{{ item.key }}" {% if type_filter == item.key %}selected{% endif %}>{{ item.label }}</option>
+        {% endfor %}
+      </select>
+      {% if unmatched_type %}
+      <a class="field-helper-link" href="/asos?{{ clear_type_query }}">Limpar filtro de tipo</a>
+      {% endif %}
+    </div>
+    <div>
+      <label class="form-label" for="status">Situação</label>
+      <select class="form-select" id="status" name="status">
+        <option value="">Todas as situações</option>
+        {% for item in ['vencido', 'vence hoje', 'próximo do vencimento', 'fora da janela', 'Sem data — revisar'] %}
+        <option value="{{ item }}" {% if status == item %}selected{% endif %}>{{ item }}</option>
+        {% endfor %}
+      </select>
+    </div>
+    <div>
+      <label class="form-label" for="expiration_from">Vencimento de</label>
+      <input class="form-control" id="expiration_from" type="date" name="expiration_from" value="{{ expiration_from or '' }}">
+    </div>
+    <div>
+      <label class="form-label" for="expiration_to">Vencimento até</label>
+      <input class="form-control" id="expiration_to" type="date" name="expiration_to" value="{{ expiration_to or '' }}">
+    </div>
+    <div class="filter-actions">
+      <button class="btn btn-primary filter-submit" type="submit">{{ icon('filter', 'app-icon app-icon-sm') }} Aplicar filtros</button>
+    </div>
   </form>
 </section>
+
 <section class="surface report-surface" aria-labelledby="aso-results">
-  <div class="section-heading results-heading"><div><h2 id="aso-results">Atestados ocupacionais</h2><span>{{ rows|length }} {{ 'registro' if rows|length == 1 else 'registros' }}</span></div><span class="hint">Alerta: 30 dias antes do vencimento</span></div>
-  <div class="table-responsive" tabindex="0" role="region" aria-label="Tabela de ASOs, com rolagem horizontal"><table class="table report-table"><thead><tr><th>Empresa</th><th>Funcionário</th><th>Tipo de ASO</th><th>Vencimento</th><th>Situação funcional</th><th>Situação do ASO</th></tr></thead><tbody>{% for row in rows %}<tr><td><span class="cell-strong">{{ row.company }}</span></td><td>{{ row.employee }}</td><td>{{ type_label(row.type) }}</td><td>{{ row.expiration.strftime('%d/%m/%Y') if row.expiration else 'Informação ausente' }}</td><td>{{ badge(row.functional_status) }}</td><td>{{ badge(row.status) }}</td></tr>{% else %}<tr><td colspan="6"><div class="empty-state">{{ icon('heart') }}{% if company is none %}<strong>Selecione uma empresa para consultar</strong><span>Escolha uma empresa nos filtros para visualizar os ASOs.</span>{% elif status or branch or type_filter or expiration_from or expiration_to %}<strong>Nenhum ASO encontrado</strong><span>Nenhum resultado para os filtros selecionados. Revise os filtros.</span>{% else %}<strong>Nenhum ASO encontrado</strong><span>Não há registros disponíveis para esta empresa.</span>{% endif %}</div></td></tr>{% endfor %}</tbody></table></div>
+  <div class="section-heading results-heading">
+    <div class="results-title-group">
+      <h2 id="aso-results">Atestados ocupacionais</h2>
+      <span class="count-pill">{{ rows|length }} {{ 'registro' if rows|length == 1 else 'registros' }}</span>
+    </div>
+    <span class="hint">Janela de alerta: 30 dias antes do vencimento</span>
+  </div>
+  <div class="table-responsive" tabindex="0" role="region" aria-label="Tabela de ASOs, com rolagem horizontal">
+    <table class="table report-table report-table-fit">
+      <thead>
+        <tr>
+          <th>Empresa</th>
+          <th>Funcionário</th>
+          <th>Tipo de ASO</th>
+          <th>Vencimento</th>
+          <th>Situação funcional</th>
+          <th>Situação do ASO</th>
+        </tr>
+      </thead>
+      <tbody>
+      {% for row in rows %}
+        <tr>
+          <td><span class="cell-strong">{{ row.company }}</span></td>
+          <td>{{ row.employee }}</td>
+          <td>{{ type_label(row.type) }}</td>
+          <td>{{ row.expiration.strftime('%d/%m/%Y') if row.expiration else 'Informação ausente' }}</td>
+          <td>{{ badge(row.functional_status) }}</td>
+          <td>{{ badge(row.status) }}</td>
+        </tr>
+      {% else %}
+        <tr>
+          <td colspan="6">
+            <div class="empty-state">
+              <span class="empty-state-icon">{{ icon('heart', 'app-icon app-icon-lg') }}</span>
+              {% if company is none %}
+              <strong>Selecione uma empresa para consultar</strong>
+              <span>Escolha uma empresa nos filtros acima para visualizar os ASOs disponíveis.</span>
+              {% elif status or branch or type_filter or expiration_from or expiration_to %}
+              <strong>Nenhum ASO encontrado</strong>
+              <span>Nenhum resultado para os filtros selecionados. Revise os filtros.</span>
+              {% else %}
+              <strong>Nenhum ASO encontrado</strong>
+              <span>Não há registros disponíveis para esta empresa.</span>
+              {% endif %}
+            </div>
+          </td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
 </section>
 {% endblock %}

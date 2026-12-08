@@ -3,11 +3,47 @@
 {% block title %}Entrar{% endblock %}
 {% block login_content %}
 <section class="login-panel" aria-labelledby="login-title">
-  <div class="login-intro"><div class="login-brand"><img class="login-logo" src="{{ request.url_for('static', path='brand/continus-stacked-dark.svg') }}" alt="Continus Contabilidade"></div><p class="eyebrow">INTEGRAÇÃO BD DOMÍNIO</p><h1 id="login-title">Relatórios em um só lugar.</h1><p>Acompanhe férias e ASOs em uma interface clara e segura.</p><div class="login-decor" aria-hidden="true"></div></div>
-  <div class="login-form-wrap"><div class="login-form-header"><span class="login-icon">{{ icon('shield') }}</span><p class="eyebrow">ACESSO AO PAINEL</p><h2>Bem-vindo</h2><p>Informe suas credenciais para continuar.</p></div>
-    {% if meta.mode == 'demo' %}<div class="notice notice-demo" role="status">{{ icon('info') }} Dados fictícios para demonstração.</div>{% endif %}
-    {% if error %}<div class="notice notice-error" role="alert">{{ icon('alert') }} {{ error }}</div>{% endif %}
-    <form method="post" action="/login" class="login-form"><input type="hidden" name="csrf" value="{{ csrf }}"><div><label class="form-label" for="user">Usuário</label><input class="form-control" id="user" name="user" autocomplete="username" required autofocus></div><div><label class="form-label" for="password">Senha</label><input class="form-control" id="password" name="password" type="password" autocomplete="current-password" required></div><button class="btn btn-primary w-100" type="submit">Entrar no painel</button></form>
+  <div class="login-intro">
+    <div class="login-brand">
+      <img class="login-logo" src="{{ request.url_for('static', path='brand/continus-stacked-dark.svg') }}" alt="Continus Contabilidade">
+    </div>
+    <div class="login-intro-copy">
+      <span class="login-tag">{{ icon('layers', 'app-icon app-icon-sm') }} Integração BD Domínio</span>
+      <h1 id="login-title">Relatórios de DP em um só lugar.</h1>
+      <p>Consulte períodos aquisitivos de férias, acompanhe vencimentos de ASOs e exporte relatórios oficiais em PDF com controle de acesso por empresa.</p>
+      <div class="login-intro-foot">
+        {{ icon('shield', 'app-icon app-icon-sm') }}
+        <span>Acesso autenticado e auditável · Continus Contabilidade</span>
+      </div>
+    </div>
+  </div>
+
+  <div class="login-form-wrap">
+    <div class="login-form-header">
+      <span class="login-icon">{{ icon('lock') }}</span>
+      <h2>Acessar o painel</h2>
+      <p>Informe seu usuário e senha para continuar.</p>
+    </div>
+
+    {% if meta.mode == 'demo' %}
+    <div class="notice notice-demo" role="status">{{ icon('info') }}<span>Dados fictícios para demonstração.</span></div>
+    {% endif %}
+    {% if error %}
+    <div class="notice notice-error" role="alert">{{ icon('alert') }}<span>{{ error }}</span></div>
+    {% endif %}
+
+    <form method="post" action="/login" class="login-form">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <div>
+        <label class="form-label" for="user">Usuário</label>
+        <input class="form-control" id="user" name="user" autocomplete="username" placeholder="Seu usuário de acesso" required autofocus>
+      </div>
+      <div>
+        <label class="form-label" for="password">Senha</label>
+        <input class="form-control" id="password" name="password" type="password" autocomplete="current-password" placeholder="••••••••" required>
+      </div>
+      <button class="btn btn-primary" type="submit">Entrar no painel</button>
+    </form>
   </div>
 </section>
 {% endblock %}

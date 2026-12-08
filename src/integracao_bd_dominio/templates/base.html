@@ -1,4 +1,7 @@
 {% from "components/icons.html" import icon %}
+{% set current_theme = meta.theme if meta and meta.theme in ['light', 'dark'] else 'light' %}
+{% set next_theme = 'light' if current_theme == 'dark' else 'dark' %}
+{% set current_next = request.url.path ~ ('?' ~ export_query if export_query is defined and export_query else ('?' ~ request.url.query if request.url.query and request.url.path != '/asos' else '')) %}
 <!doctype html>
 <html lang="pt-BR">
 <head>
@@ -7,35 +10,122 @@
   <title>{% block title %}IBD-5{% endblock %} · Integração BD Domínio</title>
   <link href="{{ request.url_for('static', path='app.css') }}" rel="stylesheet">
 </head>
-<body class="{% if request.session.get('authenticated') %}app-body{% else %}login-body{% endif %}">
+<body class="{% if request.session.get('authenticated') %}app-body{% else %}login-body{% endif %}" data-theme="{{ current_theme }}">
 <a class="skip-link" href="#main-content">Ir para o conteúdo principal</a>
 {% if request.session.get('authenticated') %}
   <div class="app-shell">
     <aside class="sidebar" aria-label="Navegação principal">
-      <a class="brand" href="/" aria-label="Continus Contabilidade, início"><img class="brand-logo" src="{{ request.url_for('static', path='brand/continus-horizontal-dark.svg') }}" alt="Continus Contabilidade"></a>
-      <div class="sidebar-label">RELATÓRIOS</div>
-      <nav class="side-nav">
-        <a href="/" class="{% if request.url.path == '/' %}active{% endif %}" {% if request.url.path == '/' %}aria-current="page"{% endif %}>{{ icon('grid') }}<span>Visão geral</span></a>
-        {% if 'vacations' in request.state.allowed_modules %}<a href="/vacations" class="{% if request.url.path == '/vacations' %}active{% endif %}" {% if request.url.path == '/vacations' %}aria-current="page"{% endif %}>{{ icon('calendar') }}<span>Férias</span></a>{% endif %}
-        {% if 'asos' in request.state.allowed_modules %}<a href="/asos" class="{% if request.url.path == '/asos' %}active{% endif %}" {% if request.url.path == '/asos' %}aria-current="page"{% endif %}>{{ icon('heart') }}<span>ASOs</span></a>{% endif %}
-        {% if request.state.is_admin %}<a href="/admin/users"><span>Administração de usuários</span></a>{% endif %}
-      </nav>
-      <div class="sidebar-bottom"><span class="sidebar-mode">{{ icon('shield') }} {{ meta.source_label }}</span><form method="post" action="/logout"><input type="hidden" name="csrf" value="{{ request.session.get('logout_csrf', '') }}"><button class="logout-button" type="submit">{{ icon('logout') }} Sair do painel</button></form></div>
+      <a class="brand" href="/" aria-label="Continus Contabilidade, início">
+        <img class="brand-logo" src="{{ request.url_for('static', path='brand/continus-horizontal-dark.svg') }}" alt="Continus Contabilidade">
+      </a>
+
+      <div class="sidebar-section">
+        <div class="sidebar-label">Relatórios</div>
+        <nav class="side-nav" aria-label="Menu de relatórios">
+          <a href="/" class="{% if request.url.path == '/' %}active{% endif %}" {% if request.url.path == '/' %}aria-current="page"{% endif %}>
+            {{ icon('grid') }}<span>Visão geral</span>
+          </a>
+          {% if 'vacations' in request.state.allowed_modules %}
+          <a href="/vacations" class="{% if request.url.path == '/vacations' %}active{% endif %}" {% if request.url.path == '/vacations' %}aria-current="page"{% endif %}>
+            {{ icon('calendar') }}<span>Férias</span>
+          </a>
+          {% endif %}
+          {% if 'asos' in request.state.allowed_modules %}
+          <a href="/asos" class="{% if request.url.path == '/asos' %}active{% endif %}" {% if request.url.path == '/asos' %}aria-current="page"{% endif %}>
+            {{ icon('heart') }}<span>ASOs</span>
+          </a>
+          {% endif %}
+        </nav>
+      </div>
+
+      {% if request.state.is_admin %}
+      <div class="sidebar-section">
+        <div class="sidebar-label">Administração</div>
+        <nav class="side-nav" aria-label="Menu administrativo">
+          <a href="/admin/users" class="{% if request.url.path == '/admin/users' %}active{% endif %}" {% if request.url.path == '/admin/users' %}aria-current="page"{% endif %}>
+            {{ icon('users') }}<span>Administração de usuários</span>
+          </a>
+        </nav>
+      </div>
+      {% endif %}
+
+      <div class="sidebar-bottom">
+        <div class="sidebar-mode" title="Origem ativa dos dados">
+          {{ icon('shield') }}
+          <span>{{ meta.source_label }}</span>
+        </div>
+        <form method="post" action="/logout"><input type="hidden" name="csrf" value="{{ request.session.get('logout_csrf', '') }}"><button class="logout-button" type="submit">{{ icon('logout') }}<span>Sair do painel</span></button></form>
+      </div>
     </aside>
+
     <div class="main-column">
-      <header class="topbar"><div class="container-fluid topbar-inner"><a class="mobile-brand" href="/" aria-label="Continus Contabilidade, início"><picture><source media="(max-width: 380px)" srcset="{{ request.url_for('static', path='brand/continus-symbol.svg') }}"><img class="mobile-brand-logo" src="{{ request.url_for('static', path='brand/continus-horizontal-light.svg') }}" alt="Continus Contabilidade"></picture></a><span class="topbar-label">Painel de relatórios</span><span class="topbar-status" data-imported-at="{{ meta.last_import_iso }}">{{ icon('clock') }} Última importação local bem-sucedida: {{ meta.last_import }}</span></div></header>
-      <nav class="mobile-nav" aria-label="Navegação móvel"><a href="/" {% if request.url.path == '/' %}aria-current="page"{% endif %}>{{ icon('grid') }}<span>Início</span></a>{% if 'vacations' in request.state.allowed_modules %}<a href="/vacations" {% if request.url.path == '/vacations' %}aria-current="page"{% endif %}>{{ icon('calendar') }}<span>Férias</span></a>{% endif %}{% if 'asos' in request.state.allowed_modules %}<a href="/asos" {% if request.url.path == '/asos' %}aria-current="page"{% endif %}>{{ icon('heart') }}<span>ASOs</span></a>{% endif %}<form method="post" action="/logout"><input type="hidden" name="csrf" value="{{ request.session.get('logout_csrf', '') }}"><button type="submit">{{ icon('logout') }}<span>Sair</span></button></form></nav>
-      <main class="content container-fluid" id="main-content">
-        <div class="notice notice-demo" role="status">{{ icon('info') }} <span>{{ meta.provenance_notice }}</span></div>
-        <div class="notice notice-warning" role="status">{{ icon('clock') }} <span><strong>{{ meta.update_state }}.</strong> Geração informada do snapshot: {{ meta.snapshot_generated }}. {{ meta.sync_notice }}</span></div>
-        {% if meta.generation_stale %}<div class="notice notice-warning" role="status">A geração informada do snapshot está fora da janela de recência; os dados podem estar desatualizados.</div>{% endif %}
-        {% if meta.unknown_employees %}<div class="notice notice-warning" role="alert">{{ icon('alert') }} <span><strong>Classificação funcional pendente para {{ meta.unknown_employees }} funcionário(s) no conjunto atual.</strong> ASOs desses vínculos não entram no relatório operacional. O relatório pode estar incompleto enquanto houver situações não classificadas.</span></div>{% endif %}
+      <header class="topbar">
+        <div class="topbar-inner">
+          <div class="topbar-left">
+            <a class="mobile-brand" href="/" aria-label="Continus Contabilidade, início">
+              <picture>
+                <source media="(max-width: 380px)" srcset="{{ request.url_for('static', path='brand/continus-symbol.svg') }}">
+                <img class="mobile-brand-logo mobile-brand-light" src="{{ request.url_for('static', path='brand/continus-horizontal-light.svg') }}" alt="Continus Contabilidade">
+              </picture>
+            </a>
+            <span class="topbar-label">Integração BD Domínio</span>
+            <span class="topbar-divider" aria-hidden="true">/</span>
+            <span class="topbar-section">{% block breadcrumb %}Painel de relatórios{% endblock %}</span>
+          </div>
+          <div class="topbar-right">
+            <span class="topbar-status" data-imported-at="{{ meta.last_import_iso }}">
+              {{ icon('clock') }}
+              <span>Última importação local bem-sucedida: {{ meta.last_import }}</span>
+            </span>
+            <form method="post" action="/preferences/theme" class="theme-toggle-form">
+              <input type="hidden" name="csrf" value="{{ meta.theme_csrf }}">
+              <input type="hidden" name="theme" value="{{ next_theme }}">
+              <input type="hidden" name="next" value="{{ current_next }}">
+              <button type="submit" class="theme-toggle-btn" title="Alternar entre tema claro e escuro" aria-label="{{ 'Alternar para tema claro' if current_theme == 'dark' else 'Alternar para tema escuro' }}">
+                {% if current_theme == 'dark' %}{{ icon('sun', 'app-icon app-icon-sm') }}<span>Claro</span>{% else %}{{ icon('moon', 'app-icon app-icon-sm') }}<span>Escuro</span>{% endif %}
+              </button>
+            </form>
+          </div>
+        </div>
+      </header>
+
+      <nav class="mobile-nav" aria-label="Navegação móvel">
+        <a href="/" {% if request.url.path == '/' %}aria-current="page"{% endif %}>{{ icon('grid') }}<span>Início</span></a>
+        {% if 'vacations' in request.state.allowed_modules %}
+        <a href="/vacations" {% if request.url.path == '/vacations' %}aria-current="page"{% endif %}>{{ icon('calendar') }}<span>Férias</span></a>
+        {% endif %}
+        {% if 'asos' in request.state.allowed_modules %}
+        <a href="/asos" {% if request.url.path == '/asos' %}aria-current="page"{% endif %}>{{ icon('heart') }}<span>ASOs</span></a>
+        {% endif %}
+        {% if request.state.is_admin %}
+        <a href="/admin/users" {% if request.url.path == '/admin/users' %}aria-current="page"{% endif %}>{{ icon('users') }}<span>Usuários</span></a>
+        {% endif %}
+        <form method="post" action="/logout"><input type="hidden" name="csrf" value="{{ request.session.get('logout_csrf', '') }}"><button type="submit">{{ icon('logout') }}<span>Sair</span></button></form>
+      </nav>
+
+      <main class="content" id="main-content">
+        <div class="notices-stack notices-compact" aria-label="Avisos de proveniência e atualização">
+          <div class="notice notice-demo" role="status">{{ icon('info') }}<span>{{ meta.provenance_notice }}</span></div>
+          <div class="notice notice-warning" role="status">{{ icon('clock') }}<span><strong>{{ meta.update_state }}.</strong> Geração informada do snapshot: {{ meta.snapshot_generated }}. {{ meta.sync_notice }}</span></div>
+          {% if meta.generation_stale %}<div class="notice notice-warning" role="status">{{ icon('alert') }}<span>A geração informada do snapshot está fora da janela de recência; os dados podem estar desatualizados.</span></div>{% endif %}
+          {% if meta.unknown_employees %}<div class="notice notice-warning" role="alert">{{ icon('alert') }}<span><strong>Classificação funcional pendente para {{ meta.unknown_employees }} funcionário(s) no conjunto atual.</strong> ASOs desses vínculos não entram no relatório operacional. O relatório pode estar incompleto enquanto houver situações não classificadas.</span></div>{% endif %}
+        </div>
         {% block content %}{% endblock %}
       </main>
     </div>
   </div>
 {% else %}
   <main class="login-shell" id="main-content">{% block login_content %}{% endblock %}</main>
+  <div class="login-theme-corner">
+    <form method="post" action="/preferences/theme" class="theme-toggle-form">
+      <input type="hidden" name="csrf" value="{{ meta.theme_csrf }}">
+      <input type="hidden" name="theme" value="{{ next_theme }}">
+      <input type="hidden" name="next" value="/login">
+      <button type="submit" class="theme-toggle-btn" title="Alternar entre tema claro e escuro" aria-label="{{ 'Alternar para tema claro' if current_theme == 'dark' else 'Alternar para tema escuro' }}">
+        {% if current_theme == 'dark' %}{{ icon('sun', 'app-icon app-icon-sm') }}<span>Claro</span>{% else %}{{ icon('moon', 'app-icon app-icon-sm') }}<span>Escuro</span>{% endif %}
+      </button>
+    </form>
+  </div>
 {% endif %}
 </body>
 </html>

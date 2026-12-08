@@ -65,6 +65,8 @@ LOGIN_CSRF_TOKEN_LIMIT = 4
 
 LOGIN_FAILURE_LIMIT = 5
 LOGIN_FAILURE_WINDOW_SECONDS = 15 * 60
+ALLOWED_THEMES = frozenset({"light", "dark"})
+SAFE_THEME_REDIRECT_PATHS = frozenset({"/", "/vacations", "/asos", "/admin/users"})
 CONTENT_SECURITY_POLICY = (
     "default-src 'self'; script-src 'none'; "
     "style-src 'self' https://cdn.jsdelivr.net; "
@@ -174,6 +176,42 @@ def _consume_login_csrf(request: Request, supplied: str) -> bool:
             )
             return True
     return False
+
+
+def _session_theme(request: Request) -> str:
+    value = request.session.get("theme")
+    return value if isinstance(value, str) and value in ALLOWED_THEMES else "light"
+
+
+def _theme_csrf(request: Request) -> str:
+    if request.session.get("authenticated"):
+        existing = request.session.get("logout_csrf")
+        if isinstance(existing, str) and existing:
+            return existing
+    existing = request.session.get("theme_csrf")
+    if isinstance(existing, str) and existing:
+        return existing
+    token = secrets.token_urlsafe(24)
+    request.session["theme_csrf"] = token
+    return token
+
+
+def _safe_theme_redirect(target: str | None, *, authenticated: bool) -> str:
+    if not authenticated:
+        return "/login"
+    if (
+        not isinstance(target, str)
+        or not target.startswith("/")
+        or target.startswith("//")
+        or "\\" in target
+        or "\r" in target
+        or "\n" in target
+    ):
+        return "/"
+    parts = urlsplit(target)
+    if parts.scheme or parts.netloc or parts.path not in SAFE_THEME_REDIRECT_PATHS:
+        return "/"
+    return target
 
 
 def _web_settings():
@@ -460,6 +498,8 @@ def create_app(source: ReportSource | None = None) -> FastAPI:
             if metadata.source is not SourceKind.BUILTIN_DEMO
             else "Nenhuma consulta ao Domínio nesta fonte.",
             "unknown_employees": _unknown_employee_count(current) if "asos" in request.state.allowed_modules else 0,
+            "theme": _session_theme(request),
+            "theme_csrf": _theme_csrf(request),
         }
 
     @app.middleware("http")
@@ -507,7 +547,7 @@ def create_app(source: ReportSource | None = None) -> FastAPI:
                 logger.info("login_rejected reason=https_required")
             response = HTMLResponse("HTTPS obrigatório", status_code=403)
         elif (
-            request.url.path not in {"/login", "/health"}
+            request.url.path not in {"/login", "/health", "/preferences/theme"}
             and not request.url.path.startswith("/static/")
             and principal is None
         ):
@@ -596,9 +636,12 @@ def create_app(source: ReportSource | None = None) -> FastAPI:
                 status_code=401,
             )
         login_limiter.succeeded(origin)
+        saved_theme = _session_theme(request)
         request.session.clear()
         request.session["authenticated"] = True
         request.session["auth_mode"] = auth_mode
+        if saved_theme in ALLOWED_THEMES and saved_theme != "light":
+            request.session["theme"] = saved_theme
         if auth_mode == "individual":
             request.session["user_id"] = individual_user.id
             request.session["session_version"] = individual_user.session_version
@@ -614,6 +657,37 @@ def create_app(source: ReportSource | None = None) -> FastAPI:
             return HTMLResponse("Requisição inválida", status_code=403)
         request.session.clear()
         return RedirectResponse("/login", status_code=303)
+
+    @app.post("/preferences/theme")
+    async def set_theme_preference(request: Request):
+        if not _request_origin_valid(request):
+            return HTMLResponse("Requisição inválida", status_code=403)
+        form = await request.form()
+        if any(len(form.getlist(key)) != 1 for key in form):
+            return HTMLResponse("Solicitação inválida", status_code=400)
+        if not set(form).issubset({"csrf", "theme", "next"}) or any(
+            not isinstance(value, str) for value in form.values()
+        ):
+            return HTMLResponse("Solicitação inválida", status_code=400)
+        csrf = form.get("csrf", "")
+        authenticated = bool(request.session.get("authenticated"))
+        expected = (
+            request.session.get("logout_csrf", "")
+            if authenticated
+            else request.session.get("theme_csrf", "")
+        )
+        if (
+            not isinstance(expected, str)
+            or not expected
+            or not secrets.compare_digest(csrf, expected)
+        ):
+            return HTMLResponse("Requisição inválida", status_code=403)
+        theme = form.get("theme", "")
+        if theme not in ALLOWED_THEMES:
+            return HTMLResponse("Preferência de tema inválida", status_code=400)
+        request.session["theme"] = theme
+        target = _safe_theme_redirect(form.get("next"), authenticated=authenticated)
+        return RedirectResponse(target, status_code=303)
 
     if auth_mode == "individual":
         @app.get("/admin/users", response_class=HTMLResponse)

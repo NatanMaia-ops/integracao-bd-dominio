@@ -1,18 +1,156 @@
 {% extends "base.html" %}
 {% from "components/icons.html" import icon %}
 {% block title %}Visão geral{% endblock %}
+{% block breadcrumb %}Visão geral{% endblock %}
 {% block content %}
-<div class="page-heading"><div><p class="eyebrow">VISÃO GERAL</p><h1>Painel de relatórios</h1><p class="page-subtitle">Indicadores para acompanhar prazos e pendências.</p></div><span class="update-pill">{{ icon('clock') }} {{ meta.update_state }}</span></div>
-{% if 'asos' in request.state.allowed_modules %}<form method="get" action="/" class="surface filter-panel dashboard-filter"><div><label class="form-label" for="dashboard-company">Empresa para indicadores de ASO</label><select class="form-select" id="dashboard-company" name="company"><option value="">Selecione uma empresa</option>{% for item in companies %}<option value="{{ item.id }}" {% if company == item.id %}selected{% endif %}>{{ item.name }}</option>{% endfor %}</select></div><button class="btn btn-primary" type="submit">Aplicar</button><span class="hint">Empresas e férias são consolidadas; ASOs dependem da empresa selecionada.</span></form>{% endif %}
-<div class="metrics-grid">
-  {% if request.state.allowed_modules %}<a class="metric-card" href="{{ '/vacations' if 'vacations' in request.state.allowed_modules else '/asos' }}"><span class="metric-icon metric-blue">{{ icon('building') }}</span><span class="metric-label">Empresas</span><strong>{{ '—' if meta.no_data else metrics.companies }}</strong><span class="metric-foot">Empresas no conjunto atual</span></a>{% endif %}
-  {% if 'vacations' in request.state.allowed_modules %}
-  <a class="metric-card" href="/vacations?status=pr%C3%B3ximas+do+prazo"><span class="metric-icon metric-amber">{{ icon('calendar') }}</span><span class="metric-label">Férias próximas do prazo</span><strong>{{ '—' if meta.no_data else metrics.vacations }}</strong><span class="metric-foot">Janela de alerta: 40 dias</span></a>
-  {% endif %}
-  {% if 'asos' in request.state.allowed_modules %}
-  <a class="metric-card" href="/asos?{% if company is not none %}company={{ company }}&amp;{% endif %}status=vencido"><span class="metric-icon metric-red">{{ icon('alert') }}</span><span class="metric-label">ASOs vencidos</span><strong>{{ metrics.overdue if company is not none else '—' }}</strong><span class="metric-foot">{{ 'Empresa selecionada' if company is not none else 'Selecione uma empresa' }}</span></a>
-  <a class="metric-card" href="/asos?{% if company is not none %}company={{ company }}&amp;{% endif %}status=pr%C3%B3ximo+do+vencimento"><span class="metric-icon metric-sky">{{ icon('heart') }}</span><span class="metric-label">ASOs próximos do vencimento</span><strong>{{ metrics.upcoming if company is not none else '—' }}</strong><span class="metric-foot">{{ 'Empresa selecionada' if company is not none else 'Selecione uma empresa' }}</span></a>
-  {% endif %}
+<div class="page-heading">
+  <div>
+    <h1>Visão geral</h1>
+    <p class="page-subtitle">Acompanhe prazos de férias, vencimentos de ASOs e o estado da última importação local.</p>
+  </div>
+  <span class="update-pill">{{ icon('clock') }}<span>{{ meta.update_state }}</span></span>
 </div>
-<div class="dashboard-bottom"><section class="surface quick-links"><div class="section-heading"><h2>Acesso rápido</h2><span>Relatórios consolidados</span></div>{% if 'vacations' in request.state.allowed_modules %}<a href="/vacations">{{ icon('calendar') }} <span><strong>Relatório de férias</strong><small>Períodos, prazos e programação</small></span><span class="link-arrow">›</span></a>{% endif %}{% if 'asos' in request.state.allowed_modules %}<a href="/asos">{{ icon('heart') }} <span><strong>Relatório de ASOs</strong><small>Vencimentos e informações ausentes</small></span><span class="link-arrow">›</span></a>{% endif %}</section><section class="surface sync-card"><div class="section-heading"><h2>Atualização dos dados</h2></div><div class="sync-symbol">{{ icon('clock') }}</div><p class="sync-label">Última importação local</p><strong>{{ meta.last_import }}</strong><p class="sync-note">Geração informada do snapshot: {{ meta.snapshot_generated }}. {{ meta.sync_notice }}</p></section></div>
+
+{% if 'asos' in request.state.allowed_modules %}
+<form method="get" action="/" class="surface dashboard-filter" aria-label="Selecionar empresa para indicadores de ASO">
+  <div>
+    <label class="form-label" for="dashboard-company">Empresa para indicadores de ASO</label>
+    <select class="form-select" id="dashboard-company" name="company">
+      <option value="">Selecione uma empresa</option>
+      {% for item in companies %}
+      <option value="{{ item.id }}" {% if company == item.id %}selected{% endif %}>{{ item.name }}</option>
+      {% endfor %}
+    </select>
+  </div>
+  <button class="btn btn-primary" type="submit">{{ icon('filter', 'app-icon app-icon-sm') }} Aplicar</button>
+  <span class="hint">Empresas e férias são consolidadas; indicadores de ASO dependem da empresa selecionada.</span>
+</form>
+{% endif %}
+
+<section class="metrics-grid" aria-label="Indicadores principais">
+  {% if request.state.allowed_modules %}
+  <a class="metric-card" href="{{ '/vacations' if 'vacations' in request.state.allowed_modules else '/asos' }}">
+    <div class="metric-top">
+      <span class="metric-label">Empresas</span>
+      <span class="metric-icon metric-blue">{{ icon('building') }}</span>
+    </div>
+    <strong class="metric-value">{{ '—' if meta.no_data else metrics.companies }}</strong>
+    <span class="metric-foot"><span>Empresas no conjunto atual</span>{{ icon('chevron-right') }}</span>
+  </a>
+  {% endif %}
+
+  {% if 'vacations' in request.state.allowed_modules %}
+  <a class="metric-card" href="/vacations?status=pr%C3%B3ximas+do+prazo">
+    <div class="metric-top">
+      <span class="metric-label">Férias próximas do prazo</span>
+      <span class="metric-icon metric-amber">{{ icon('calendar') }}</span>
+    </div>
+    <strong class="metric-value">{{ '—' if meta.no_data else metrics.vacations }}</strong>
+    <span class="metric-foot"><span>Janela de alerta: 40 dias</span>{{ icon('chevron-right') }}</span>
+  </a>
+  {% endif %}
+
+  {% if 'asos' in request.state.allowed_modules %}
+  <a class="metric-card" href="/asos?{% if company is not none %}company={{ company }}&amp;{% endif %}status=vencido">
+    <div class="metric-top">
+      <span class="metric-label">ASOs vencidos</span>
+      <span class="metric-icon metric-red">{{ icon('alert') }}</span>
+    </div>
+    <strong class="metric-value">{{ metrics.overdue if company is not none else '—' }}</strong>
+    <span class="metric-foot"><span>{{ 'Empresa selecionada' if company is not none else 'Selecione uma empresa' }}</span>{{ icon('chevron-right') }}</span>
+  </a>
+
+  <a class="metric-card" href="/asos?{% if company is not none %}company={{ company }}&amp;{% endif %}status=pr%C3%B3ximo+do+vencimento">
+    <div class="metric-top">
+      <span class="metric-label">ASOs próximos do vencimento</span>
+      <span class="metric-icon metric-sky">{{ icon('heart') }}</span>
+    </div>
+    <strong class="metric-value">{{ metrics.upcoming if company is not none else '—' }}</strong>
+    <span class="metric-foot"><span>{{ 'Empresa selecionada' if company is not none else 'Selecione uma empresa' }}</span>{{ icon('chevron-right') }}</span>
+  </a>
+  {% endif %}
+</section>
+
+{% if 'asos' in request.state.allowed_modules and company is not none %}
+  {% set aso_alert_total = (metrics.overdue or 0) + (metrics.upcoming or 0) %}
+  {% if aso_alert_total > 0 %}
+  {% set overdue_pct = ((metrics.overdue * 100) / aso_alert_total) | round(1) %}
+  {% set upcoming_pct = (100 - overdue_pct) | round(1) %}
+  <section class="surface aso-distribution" aria-label="Distribuição dos alertas de ASO da empresa selecionada">
+    <div class="section-heading">
+      <h2>{{ icon('bar-chart') }} Composição dos alertas de ASO</h2>
+      <span class="count-pill">{{ aso_alert_total }} {{ 'alerta' if aso_alert_total == 1 else 'alertas' }}</span>
+    </div>
+    <div class="dist-bar-track" role="img" aria-label="ASOs vencidos: {{ metrics.overdue }}; ASOs próximos do vencimento: {{ metrics.upcoming }}">
+      <svg class="dist-bar-svg" viewBox="0 0 100 10" preserveAspectRatio="none" aria-hidden="true">
+        <rect x="0" y="0" width="100" height="10" fill="#E2E8F0"/>
+        {% if metrics.overdue > 0 %}<rect x="0" y="0" width="{{ overdue_pct }}" height="10" fill="#DC2626"/>{% endif %}
+        {% if metrics.upcoming > 0 %}<rect x="{{ overdue_pct }}" y="0" width="{{ upcoming_pct }}" height="10" fill="#0284C7"/>{% endif %}
+      </svg>
+    </div>
+    <div class="dist-legend">
+      <span class="dist-legend-item"><span class="dist-dot dist-dot-overdue"></span>ASOs vencidos: <strong>{{ metrics.overdue }}</strong> ({{ overdue_pct }}%)</span>
+      <span class="dist-legend-item"><span class="dist-dot dist-dot-upcoming"></span>Próximos do vencimento: <strong>{{ metrics.upcoming }}</strong> ({{ upcoming_pct }}%)</span>
+    </div>
+  </section>
+  {% endif %}
+{% endif %}
+
+<div class="dashboard-bottom">
+  <section class="surface quick-links" aria-labelledby="quick-access-heading">
+    <div class="section-heading">
+      <h2 id="quick-access-heading">{{ icon('layers') }} Acesso rápido</h2>
+      <span class="section-meta">Relatórios e gestão</span>
+    </div>
+    <div class="quick-link-list">
+      {% if 'vacations' in request.state.allowed_modules %}
+      <a class="quick-link-item" href="/vacations">
+        <span class="quick-link-icon">{{ icon('calendar') }}</span>
+        <span class="quick-link-text">
+          <strong>Relatório de férias</strong>
+          <small>Períodos aquisitivos, prazos concessivos e exportação em PDF</small>
+        </span>
+        <span class="link-arrow">{{ icon('chevron-right') }}</span>
+      </a>
+      {% endif %}
+      {% if 'asos' in request.state.allowed_modules %}
+      <a class="quick-link-item" href="/asos">
+        <span class="quick-link-icon">{{ icon('heart') }}</span>
+        <span class="quick-link-text">
+          <strong>Relatório de ASOs</strong>
+          <small>Vencimentos ocupacionais, filtros por tipo e informações ausentes</small>
+        </span>
+        <span class="link-arrow">{{ icon('chevron-right') }}</span>
+      </a>
+      {% endif %}
+      {% if request.state.is_admin %}
+      <a class="quick-link-item" href="/admin/users">
+        <span class="quick-link-icon">{{ icon('users') }}</span>
+        <span class="quick-link-text">
+          <strong>Administração de usuários</strong>
+          <small>Gerenciar contas, módulos autorizados e escopo por empresa</small>
+        </span>
+        <span class="link-arrow">{{ icon('chevron-right') }}</span>
+      </a>
+      {% endif %}
+    </div>
+  </section>
+
+  <section class="surface sync-card" aria-labelledby="sync-heading">
+    <div class="section-heading">
+      <h2 id="sync-heading">{{ icon('clock') }} Atualização dos dados</h2>
+    </div>
+    <div class="sync-meta-list">
+      <div class="sync-meta-row">
+        <span class="sync-label">Última importação local</span>
+        <strong class="sync-value">{{ meta.last_import }}</strong>
+      </div>
+      <div class="sync-meta-row">
+        <span class="sync-label">Geração informada do snapshot</span>
+        <strong class="sync-value">{{ meta.snapshot_generated }}</strong>
+      </div>
+    </div>
+    <p class="sync-note">{{ meta.sync_notice }}</p>
+  </section>
+</div>
 {% endblock %}
