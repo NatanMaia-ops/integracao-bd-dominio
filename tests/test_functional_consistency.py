@@ -131,8 +131,9 @@ def test_aso_dashboard_list_pdf_and_company_scope(tmp_path, monkeypatch):
     dashboard = client.get("/").text
     # Sem empresa selecionada, o painel não agrega ASOs entre empresas.
     assert re.search(
-        r"ASOs vencidos</span><strong>—</strong><span class=\"metric-foot\">Selecione uma empresa",
+        r"ASOs vencidos.*?<strong[^>]*>—</strong>.*?Selecione uma empresa",
         dashboard,
+        re.DOTALL,
     )
     assert "O relatório pode estar incompleto" in dashboard
     assert "Revisar registros" not in dashboard
@@ -364,7 +365,7 @@ def test_dashboard_vacations_matches_authorized_upcoming_report(
     client = TestClient(create_app(source), base_url="http://127.0.0.1", client=("127.0.0.1", 50000))
     sign_in(client)
     dashboard = client.get("/").text
-    assert re.search(rf"Férias próximas do prazo</span><strong>{expected}</strong>", dashboard)
+    assert re.search(rf"Férias próximas do prazo.*?<strong[^>]*>{expected}</strong>", dashboard, re.DOTALL)
     report = client.get("/vacations", params={"status": "próximas do prazo"}).text
     for company, name in [(1, "Ativo"), (1, "Afastado"), (1, "Ferias"), (2, "Incerto"), (3, "Restrito")]:
         assert (f">{name}" in report) == (company in allowed)

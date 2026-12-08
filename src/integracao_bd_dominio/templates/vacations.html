@@ -93,12 +93,7 @@
       {% for row in rows %}
         <tr>
           <td><span class="cell-strong">{{ row.company }}</span></td>
-          <td>
-            {{ row.employee }}
-            {% if row.functional_status == 'desconhecida' %}
-            <small class="cell-subnote">Situação funcional não confirmada</small>
-            {% endif %}
-          </td>
+          <td>{{ row.employee }}{% if row.functional_status == 'desconhecida' %}<small class="cell-subnote">Situação funcional não confirmada</small>{% endif %}</td>
           <td>
             <span class="date-range">{{ row.period_start.strftime('%d/%m/%Y') if row.period_start else 'Informação ausente' }}<span>a</span>{{ row.period_end.strftime('%d/%m/%Y') if row.period_end else 'Informação ausente' }}</span>
           </td>

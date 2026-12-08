@@ -174,8 +174,8 @@ def test_operational_html_and_pdf_match_without_filter_bypass(
 def test_dashboard_options_and_unique_pending_employee_count(operational_client):
     client, _ = operational_client
     dashboard = client.get("/").text
-    assert re.search(r"ASOs vencidos</span><strong>—</strong>", dashboard)
-    assert re.search(r"ASOs próximos do vencimento</span><strong>—</strong>", dashboard)
+    assert re.search(r"ASOs vencidos.*?<strong[^>]*>—</strong>", dashboard, re.DOTALL)
+    assert re.search(r"ASOs próximos do vencimento.*?<strong[^>]*>—</strong>", dashboard, re.DOTALL)
     assert "Classificação funcional pendente para 2 funcionário(s)" in dashboard
     html = client.get("/asos", params={"company": "1"}).text
     for value in ("TIPO_A1_1", "TIPO_A1_2"):

@@ -154,12 +154,20 @@ def test_conservative_balance_deadlines_and_unknown_statuses():
     assert vacation_remaining_days({"original_status": 3, "days_entitled": 30, "days_taken": 30, "days_bonus": 0}) is None
     assert vacation_remaining_days({"original_status": "CODIGO_X", "days_entitled": 30, "days_taken": 0, "days_bonus": 0}) is None
 
-    # Elegibilidade operacional: SITUACAO=3 excluída; SITUACAO=1 incluída; desligado excluído
+    # Elegibilidade operacional: SITUACAO=3 excluída; SITUACAO=1 incluída; desligado excluído;
+    # códigos desconhecidos (ex.: 2, 99) permanecem visíveis de forma conservadora (sem cálculo).
     assert vacation_period_is_operational({"functional_status": "ativo", "original_status": 1}) is True
     assert vacation_period_is_operational({"functional_status": "afastado", "original_status": 1}) is True
     assert vacation_period_is_operational({"functional_status": "desconhecida", "original_status": 1}) is True
+    assert vacation_period_is_operational({"functional_status": "ativo", "original_status": 2}) is True
+    assert vacation_period_is_operational({"functional_status": "ativo", "original_status": 99}) is True
     assert vacation_period_is_operational({"functional_status": "ativo", "original_status": 3}) is False
     assert vacation_period_is_operational({"functional_status": "desligado", "original_status": 1}) is False
+    assert vacation_remaining_days({"original_status": 2, "days_entitled": 30, "days_taken": 0, "days_bonus": 0}) is None
+    assert vacation_proportional_days(
+        {"original_status": 2, "days_entitled": 30, "period_start": date(2026, 3, 1), "period_end": date(2027, 2, 28)},
+        date(2026, 11, 30),
+    ) is None
 
     # Limites temporais de vencimento com data-base explícita
     ref = date(2026, 11, 30)

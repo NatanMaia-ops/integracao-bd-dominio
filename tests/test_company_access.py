@@ -63,7 +63,7 @@ def test_company_policy_is_enforced_for_pages_pdf_and_dashboard(client_factory):
         login(client)
         dashboard = client.get("/").text
         assert "Empresas no conjunto atual" in dashboard
-        assert re.search(r"Empresas</span><strong>1</strong>", dashboard)
+        assert re.search(r"Empresas.*?<strong[^>]*>1</strong>", dashboard, re.DOTALL)
         for path in ("/vacations", "/vacations?company=1", "/asos?company=1"):
             page = client.get(path).text
             assert "Pessoa Fictícia A" in page

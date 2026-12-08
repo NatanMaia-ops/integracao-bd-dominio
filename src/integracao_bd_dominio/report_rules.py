@@ -7,6 +7,7 @@ import math
 FUNCTIONAL_STATUSES = frozenset({"ativo", "afastado", "desligado", "desconhecida"})
 UNKNOWN_EXPIRED_STATUS = "situação funcional desconhecida"
 OPEN_VACATION_STATUS_CODE = 1
+CLOSED_VACATION_STATUS_CODES = frozenset({3})
 
 
 def validate_full_aso_mode(value):
@@ -72,13 +73,15 @@ def _normalize_number(value: float | int) -> int | float:
 
 
 def vacation_period_is_operational(row) -> bool:
-    """Seleciona períodos operacionais: exclui desligados e períodos fechados (SITUACAO != 1)."""
+    """Seleciona períodos operacionais: exclui desligados e períodos sabidamente encerrados (SITUACAO=3).
+
+    Códigos desconhecidos permanecem visíveis de forma conservadora (sem cálculo de saldo/proporcionalidade).
+    """
     if functional_status(row.get("functional_status")) == "desligado":
         return False
     original_status = row.get("original_status")
-    if type(original_status) is int:
-        return original_status == OPEN_VACATION_STATUS_CODE
-    # Valores não inteiros ou ausentes (demo/legado) permanecem visíveis sem presumir quitação.
+    if type(original_status) is int and original_status in CLOSED_VACATION_STATUS_CODES:
+        return False
     return True
 
 

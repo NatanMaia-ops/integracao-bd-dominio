@@ -147,6 +147,8 @@ def test_individual_and_combined_filters_preserve_form_and_pdf(
         for key, value in filters.items()
     }
     params = {"company": "", "status": ""}
+    if kind == "vacations":
+        params.update(reference_date="")
     if kind == "asos":
         params.update(type_key="", expiration_from="", expiration_to="")
     params.update(filters)
