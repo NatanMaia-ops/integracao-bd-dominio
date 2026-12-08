@@ -240,6 +240,14 @@ def _hidden_console_ready():
         return False
 
 
+class OutputLimitExceededError(ValueError):
+    """Excesso de saída no pipe stdout/stderr do worker."""
+
+
+class CommunicationFailureError(OSError):
+    """Falha de comunicação ou leitura/escrita incompleta nos pipes do worker."""
+
+
 def _exchange(process, payload, deadline):
     """Lê pipes progressivamente, com buffers limitados para ambos os fluxos."""
     streams = {"stdout": bytearray(), "stderr": bytearray()}
@@ -274,16 +282,18 @@ def _exchange(process, payload, deadline):
         thread.start()
     while process.poll() is None:
         if overflow.is_set():
-            raise ValueError("saída excedida")
+            raise OutputLimitExceededError("saída excedida")
         if failed.is_set():
-            raise ValueError("falha de pipe")
+            raise CommunicationFailureError("falha de pipe")
         if time.monotonic() >= deadline:
             raise subprocess.TimeoutExpired("worker", 0)
         time.sleep(0.01)
     for thread in (*readers, writer):
         thread.join(timeout=max(0, min(0.5, deadline - time.monotonic())))
-    if overflow.is_set() or failed.is_set() or any(t.is_alive() for t in (*readers, writer)):
-        raise ValueError("saída incompleta ou excedida")
+    if overflow.is_set():
+        raise OutputLimitExceededError("saída excedida")
+    if failed.is_set() or any(t.is_alive() for t in (*readers, writer)):
+        raise CommunicationFailureError("saída incompleta")
     return bytes(streams["stdout"])
 
 
@@ -459,13 +469,21 @@ def supervise(command, payload, timeout, *, job_factory=Job, popen=subprocess.Po
             outcome["motivo"] = "timeout"
         except KeyboardInterrupt:
             outcome["motivo"] = "cancelado"
-        except (OSError, ValueError):
+        except OutputLimitExceededError:
             outcome["motivo"] = "processo_ou_saida_invalida"
+            outcome["detalhe"] = "excesso_de_saida"
+        except (CommunicationFailureError, OSError, ValueError):
+            outcome["motivo"] = "processo_ou_saida_invalida"
+            outcome["detalhe"] = "falha_comunicacao"
         else:
-            if len(stdout) <= MAX_OUTPUT and process.returncode in (0, 1, 2):
-                outcome.update(motivo="concluido", exit_code=process.returncode, output=stdout)
-            else:
+            if len(stdout) > MAX_OUTPUT:
                 outcome["motivo"] = "processo_ou_saida_invalida"
+                outcome["detalhe"] = "excesso_de_saida"
+            elif process.returncode not in (0, 1, 2):
+                outcome["motivo"] = "processo_ou_saida_invalida"
+                outcome["detalhe"] = "encerramento_anormal_worker"
+            else:
+                outcome.update(motivo="concluido", exit_code=process.returncode, output=stdout)
     except ConcurrentExecutionError:
         outcome["motivo"] = "execucao_concorrente"
     except subprocess.TimeoutExpired:
@@ -1197,7 +1215,11 @@ def main(argv=None):
             reason = result["motivo"]
             if args.modo == "extracao-isolada" and reason not in SUPERVISOR_FAILURES:
                 reason = "falha_supervisao"
-            print("INCONCLUSIVO: " + reason)
+            detail = result.get("detalhe")
+            if detail in ("excesso_de_saida", "falha_comunicacao", "encerramento_anormal_worker"):
+                print(f"INCONCLUSIVO: {reason} ({detail})")
+            else:
+                print("INCONCLUSIVO: " + reason)
             return 2
         # Não transmitir stderr nem saída arbitrária de um processo com falha.
         if result["exit_code"] not in (0, 1, 2) or not result.get("output"):

@@ -305,6 +305,7 @@ def test_supervisor_enforces_defaults_for_ferias_homologacao(monkeypatch):
     assert captured["memory_limit_bytes"] == 256 * 1024 * 1024
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Job Object e mutex Windows exigem win32")
 def test_supervisor_real_timeout_concurrency_and_256mib_job():
     sup = _load("scripts/supervise_sqlanywhere17_metadata.py", "supervise_sqlanywhere17_metadata")
 
@@ -344,3 +345,86 @@ def test_supervisor_real_timeout_concurrency_and_256mib_job():
             assert job.memory_limit() == 256 * 1024 * 1024
         finally:
             job.close()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Job Object e mutex Windows exigem win32")
+def test_supervisor_differentiates_output_overflow_comm_failure_and_abnormal_exit():
+    sup = _load("scripts/supervise_sqlanywhere17_metadata.py", "supervise_sqlanywhere17_metadata")
+
+    def cmd(code):
+        return [sys.executable, "-I", "-c", "import sys; sys.stdin.buffer.read(); " + code]
+
+    overflow = sup.supervise(
+        cmd(f"sys.stdout.buffer.write(b'x' * ({sup.MAX_OUTPUT} + 4096)); sys.stdout.flush()"),
+        b"{}",
+        timeout=10,
+        memory_limit_bytes=256 * 1024 * 1024,
+        lock_name="Local\\IBD-Test-Overflow",
+    )
+    assert overflow["motivo"] == "processo_ou_saida_invalida"
+    assert overflow["detalhe"] == "excesso_de_saida"
+
+    abnormal = sup.supervise(
+        cmd("sys.exit(7)"),
+        b"{}",
+        timeout=10,
+        memory_limit_bytes=256 * 1024 * 1024,
+        lock_name="Local\\IBD-Test-Abnormal",
+    )
+    assert abnormal["motivo"] == "processo_ou_saida_invalida"
+    assert abnormal["detalhe"] == "encerramento_anormal_worker"
+
+    def broken_exchange(_proc, _payload, _deadline):
+        raise sup.CommunicationFailureError("pipe quebrado")
+
+    comm = sup.supervise(
+        cmd("print('ok')"),
+        b"{}",
+        timeout=10,
+        memory_limit_bytes=256 * 1024 * 1024,
+        exchange=broken_exchange,
+        lock_name="Local\\IBD-Test-Comm",
+    )
+    assert comm["motivo"] == "processo_ou_saida_invalida"
+    assert comm["detalhe"] == "falha_comunicacao"
+
+
+def test_script2_voluminous_catalog_over_128kib_is_pruned_below_96kib():
+    script2 = _load("scripts/homologacao/diagnose_ferias_sqlanywhere17.py", "diagnose_ferias_sqlanywhere17")
+
+    class _VoluminousCursor(_FakeCursor):
+        def tables(self, table=None, schema=None):
+            objs = [
+                ("db", "bethadba", "FOFERIAS_AQUISITIVOS", "TABLE"),
+                ("db", "bethadba", "FOEMPREGADOS", "TABLE"),
+                ("db", "bethadba", "FOPROG_FERIAS", "TABLE"),
+            ] + [
+                ("db", "bethadba", f"FOAFASTAMENTOS_EXTRA_{i:02d}", "TABLE")
+                for i in range(1, 30)
+            ]
+            if table and "%" not in table:
+                return _FakeResult([c for c in objs if c[2] == table.upper()])
+            token = (table or "").strip("%").upper()
+            return _FakeResult([c for c in objs if token in c[2]])
+
+        def columns(self, table=None, schema=None):
+            return _FakeResult([
+                ("db", "bethadba", table, f"COLUNA_EXTENSA_CATALOGO_{i:03d}_DETALHADA", 12, "VARCHAR(100)", 100, 100, 0, None, 1, None, None, 12, None, 100, i)
+                for i in range(1, 140)
+            ])
+
+    class _VoluminousConn:
+        def __init__(self):
+            self.log = []
+
+        def cursor(self):
+            return _VoluminousCursor(self.log)
+
+    report = script2.collect_ferias_metadata(_VoluminousConn(), company=6, reference_date="2026-11-30")
+    encoded = json.dumps(report, ensure_ascii=True, sort_keys=True).encode("utf-8")
+    assert len(encoded) <= 96 * 1024
+    assert report["completude"] == "INCOMPLETA"
+    assert "SAIDA_TRUNCADA" in report["limites_atingidos"]
+    names = [o["nome"] for o in report["objetos_catalogo"]]
+    assert "FOFERIAS_AQUISITIVOS" in names
+    assert "FOEMPREGADOS" in names

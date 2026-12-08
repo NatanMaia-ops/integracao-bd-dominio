@@ -10,6 +10,7 @@ SET TEMPORARY OPTION ou alterações de atributos da conexão.
 """
 from __future__ import annotations
 
+import json
 from datetime import date
 import re
 import sys
@@ -41,10 +42,11 @@ SECONDARY_TOKENS = (
 ALL_TOKENS = PRIMARY_TOKENS + SECONDARY_TOKENS
 ADMISSION_COLUMN_HINTS = ("ADMIS", "DATA_ADMIS", "DT_ADMIS", "INICIO", "VINCUL")
 
-MAX_OBJECTS = 60
+MAX_OBJECTS = 25
 MAX_COLUMNS = 160
 MAX_PK = 32
 MAX_FK = 128
+MAX_REPORT_BYTES = 96 * 1024  # 96 KiB (margem segura abaixo de MAX_OUTPUT=128 KiB)
 
 _IDENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_$]{0,127}")
 _TYPE_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_ ()/,-]{0,127}")
@@ -104,6 +106,41 @@ def _catalog_rows(callable_obj, limit: int, limits_hit: list[str], label: str, *
     if len(rows) > limit and label not in limits_hit:
         limits_hit.append(label)
     return rows[:limit]
+
+
+def _encoded_size(report: dict) -> int:
+    return len((json.dumps(report, ensure_ascii=True, sort_keys=True) + "\n").encode("utf-8"))
+
+
+def _mark_truncated(report: dict, reason: str = "SAIDA_TRUNCADA") -> None:
+    if reason not in report["limites_atingidos"]:
+        report["limites_atingidos"].append(reason)
+        report["limites_atingidos"].sort()
+    report["completude"] = "INCOMPLETA"
+
+
+def _fit_report(report: dict) -> None:
+    """Garante que o JSON serializado permaneça abaixo de 96 KiB, podando do menor para o maior peso."""
+    if _encoded_size(report) <= MAX_REPORT_BYTES:
+        return
+    _mark_truncated(report)
+    objects = report["objetos_catalogo"]
+    # 1. Remove objetos de menor prioridade (do final da lista ordenada) preservando as 2 tabelas base se possível.
+    while len(objects) > 2 and _encoded_size(report) > MAX_REPORT_BYTES:
+        objects.pop()
+    # 2. Se ainda exceder 96 KiB, poda FKs e colunas excedentes nos objetos restantes (do último para o primeiro).
+    for obj in reversed(objects):
+        if _encoded_size(report) <= MAX_REPORT_BYTES:
+            break
+        if obj.get("fks"):
+            obj["fks"] = []
+        while obj.get("colunas") and _encoded_size(report) > MAX_REPORT_BYTES:
+            obj["colunas"].pop()
+    # 3. Último recurso: remove objetos restantes se ainda exceder.
+    while objects and _encoded_size(report) > MAX_REPORT_BYTES:
+        objects.pop()
+    if _encoded_size(report) > MAX_REPORT_BYTES:
+        raise ValueError("Relatório excede limite máximo de 96 KiB")
 
 
 def _object_priority(entry: dict) -> tuple[int, int, str]:
@@ -205,7 +242,7 @@ def collect_ferias_metadata(
                     kind = str(r[3]).upper() if r[3] is not None else ""
                     if kind not in ("TABLE", "VIEW") or token not in name:
                         continue
-                    if name not in discovered and len(discovered) >= MAX_OBJECTS:
+                    if name not in discovered and len(discovered) >= MAX_OBJECTS * 4:
                         if "OBJETOS" not in limits_hit:
                             limits_hit.append("OBJETOS")
                         continue
@@ -218,6 +255,10 @@ def collect_ferias_metadata(
 
         admission_columns: list[str] = []
         ordered_entries = sorted(discovered.values(), key=_object_priority)
+        if len(ordered_entries) > MAX_OBJECTS:
+            if "OBJETOS" not in limits_hit:
+                limits_hit.append("OBJETOS")
+            ordered_entries = ordered_entries[:MAX_OBJECTS]
         for entry in ordered_entries:
             name = entry["nome"]
             col_rows = _catalog_rows(cursor.columns, MAX_COLUMNS, limits_hit, "COLUNAS", table=name, schema=OWNER)
@@ -301,6 +342,7 @@ def collect_ferias_metadata(
             "limites_atingidos": sorted(set(limits_hit)),
             "objetos_catalogo": ordered_entries,
         }
+        _fit_report(report)
         validate(report, company_id, parsed_date.isoformat())
         return report
     finally:
