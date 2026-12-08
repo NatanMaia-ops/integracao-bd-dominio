@@ -1,47 +1,208 @@
 {% extends "base.html" %}
+{% from "components/icons.html" import icon %}
 {% block title %}Usuários{% endblock %}
+{% block breadcrumb %}Administração de usuários{% endblock %}
 {% block content %}
-<div class="page-heading"><h1>Usuários e permissões</h1></div>
-{% if request.query_params.get('updated') == '1' %}<p role="status">Alteração aplicada.</p>{% endif %}
-<section class="surface"><h2>Criar usuário</h2>
-  <form method="post" action="/admin/users">
-    <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="create">
-    <label>Login <input name="login" required maxlength="64"></label>
-    <label>Senha inicial <input name="password" type="password" required autocomplete="new-password"></label>
-    <button type="submit">Criar</button>
+<div class="page-heading">
+  <div>
+    <h1>Usuários e permissões</h1>
+    <p class="page-subtitle">Gerencie contas individuais, privilégios administrativos e escopo por módulo e empresa.</p>
+  </div>
+  <span class="count-pill">{{ users|length }} {{ 'usuário' if users|length == 1 else 'usuários' }}</span>
+</div>
+
+{% if request.query_params.get('updated') == '1' %}
+<div class="notice notice-success notice-standalone" role="status">
+  {{ icon('check') }}
+  <span><strong>Alteração aplicada.</strong> As permissões e sessões foram atualizadas conforme a política de acesso.</span>
+</div>
+{% endif %}
+
+<section class="surface admin-create-card" aria-labelledby="create-user-heading">
+  <div class="section-heading">
+    <h2 id="create-user-heading">{{ icon('user-plus') }} Criar usuário</h2>
+    <span class="section-meta">Novas contas iniciam sem permissões até concessão explícita</span>
+  </div>
+  <form method="post" action="/admin/users" class="admin-create-form">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <input type="hidden" name="action" value="create">
+    <div>
+      <label class="form-label" for="new-login">Login</label>
+      <input class="form-control" id="new-login" name="login" placeholder="ex.: analista.dp" required maxlength="64">
+    </div>
+    <div>
+      <label class="form-label" for="new-password">Senha inicial</label>
+      <input class="form-control" id="new-password" name="password" type="password" placeholder="Defina uma senha forte" required autocomplete="new-password">
+    </div>
+    <button class="btn btn-primary" type="submit">{{ icon('user-plus', 'app-icon app-icon-sm') }} Criar usuário</button>
   </form>
 </section>
+
 {% set company_ids = companies|map(attribute='id')|list %}
-{% for user, modules, user_companies in users %}
-<section class="surface">
-  <h2>{{ user.login }}</h2>
-  <p>{{ 'Ativo' if user.active else 'Desativado' }}{% if user.administrator %} · Administrador{% endif %}</p>
-  {% if user.id != actor_id and (user.active or user.administrator) %}
-  <form method="post" action="/admin/users">
-    <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="administrator"><input type="hidden" name="user_id" value="{{ user.id }}">
-    <button name="value" value="{{ 'revoke' if user.administrator else 'grant' }}">{{ 'Revogar administração' if user.administrator else 'Conceder administração' }}</button>
-  </form>
-  {% endif %}
-  <p>Módulos: {{ modules|join(', ') if modules else 'Nenhum' }}</p>
-  <p>Empresas: {{ user_companies|join(', ') if user_companies else 'Nenhuma' }}</p>
-  <form method="post" action="/admin/users">
-    <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="active"><input type="hidden" name="user_id" value="{{ user.id }}">
-    <button name="value" value="{{ 'revoke' if user.active else 'grant' }}">{{ 'Desativar' if user.active else 'Ativar' }}</button>
-  </form>
-  <form method="post" action="/admin/users">
-    <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="password"><input type="hidden" name="user_id" value="{{ user.id }}">
-    <label>Nova senha <input name="password" type="password" required autocomplete="new-password"></label><button>Redefinir senha</button>
-  </form>
-  <form method="post" action="/admin/users">
-    <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="module"><input type="hidden" name="user_id" value="{{ user.id }}">
-    <label>Módulo <select name="module"><option value="vacations">Férias</option><option value="asos">ASO</option></select></label>
-    <button name="value" value="grant">Conceder</button><button name="value" value="revoke">Revogar</button>
-  </form>
-  <form method="post" action="/admin/users">
-    <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="company"><input type="hidden" name="user_id" value="{{ user.id }}">
-    <label>Empresa <select name="company" required><option value="">Selecione</option>{% for company in companies %}<option value="{{ company.id }}">{{ company.id }} — {{ company.name }}</option>{% endfor %}{% for company_id in user_companies if company_id not in company_ids %}<option value="{{ company_id }}">{{ company_id }} — não consta no snapshot</option>{% endfor %}</select></label>
-    <button name="value" value="grant">Conceder</button><button name="value" value="revoke">Revogar</button>
-  </form>
+{% set company_names = {} %}
+{% for c in companies %}{% set _ = company_names.update({c.id: c.name}) %}{% endfor %}
+
+<section class="surface report-surface" aria-labelledby="users-table-heading">
+  <div class="section-heading results-heading">
+    <div class="results-title-group">
+      <h2 id="users-table-heading">{{ icon('users') }} Contas cadastradas</h2>
+      <span class="count-pill">{{ users|length }} {{ 'registro' if users|length == 1 else 'registros' }}</span>
+    </div>
+    <span class="hint">Clique em "Gerenciar" em cada linha para editar permissões e ações individuais</span>
+  </div>
+
+  <div class="table-responsive" tabindex="0" role="region" aria-label="Tabela de usuários e permissões">
+    <table class="table admin-users-table">
+      <thead>
+        <tr>
+          <th>Usuário</th>
+          <th>Status</th>
+          <th>Perfil</th>
+          <th>Módulos</th>
+          <th>Empresas</th>
+          <th class="col-actions">Gerenciamento individual</th>
+        </tr>
+      </thead>
+      <tbody>
+      {% for user, modules, user_companies in users %}
+        <tr class="user-summary-row">
+          <td>
+            <div class="user-cell">
+              <span class="user-avatar user-avatar-sm {% if not user.active %}user-avatar-inactive{% endif %}" aria-hidden="true">{{ user.login[:2] }}</span>
+              <span class="cell-strong">{{ user.login }}</span>
+            </div>
+          </td>
+          <td>
+            <span class="status-badge {{ 'status-success' if user.active else 'status-muted' }}">
+              <span class="status-dot" aria-hidden="true"></span>{{ 'Ativo' if user.active else 'Desativado' }}
+            </span>
+          </td>
+          <td>
+            {% if user.administrator %}
+            <span class="status-badge status-neutral"><span class="status-dot" aria-hidden="true"></span>Administrador</span>
+            {% else %}
+            <span class="scope-empty">Padrão</span>
+            {% endif %}
+          </td>
+          <td>
+            <div class="scope-pills">
+              {% if modules %}
+                {% for mod in modules %}
+                <span class="scope-pill">{{ 'Férias' if mod == 'vacations' else ('ASOs' if mod == 'asos' else mod) }}</span>
+                {% endfor %}
+              {% else %}
+                <span class="scope-empty">Nenhum</span>
+              {% endif %}
+            </div>
+          </td>
+          <td>
+            <div class="scope-pills">
+              {% if user_companies %}
+                {% for cid in user_companies %}
+                <span class="scope-pill">{{ cid }}{% if cid in company_names %} — {{ company_names[cid] }}{% endif %}</span>
+                {% endfor %}
+              {% else %}
+                <span class="scope-empty">Nenhuma</span>
+              {% endif %}
+            </div>
+          </td>
+          <td class="col-actions">
+            <input type="checkbox" class="user-edit-toggle" id="edit-user-{{ user.id }}" aria-label="Gerenciar permissões de {{ user.login }}">
+            <label for="edit-user-{{ user.id }}" class="btn btn-secondary btn-sm user-manage-summary">
+              {{ icon('sliders', 'app-icon app-icon-sm') }}
+              <span>Gerenciar</span>
+              {{ icon('chevron-down', 'app-icon app-icon-sm summary-chevron') }}
+            </label>
+          </td>
+        </tr>
+        <tr class="user-edit-row">
+          <td colspan="6">
+            <div class="user-manage-panel">
+              <div class="user-manage-top">
+                <span class="user-manage-title">Permissões e ações administrativas de <strong>{{ user.login }}</strong></span>
+                <div class="user-header-actions">
+                  {% if user.id != actor_id and (user.active or user.administrator) %}
+                  <form method="post" action="/admin/users">
+                    <input type="hidden" name="csrf" value="{{ csrf }}">
+                    <input type="hidden" name="action" value="administrator">
+                    <input type="hidden" name="user_id" value="{{ user.id }}">
+                    <button class="btn btn-secondary btn-sm" type="submit" name="value" value="{{ 'revoke' if user.administrator else 'grant' }}">
+                      {{ icon('shield', 'app-icon app-icon-sm') }} {{ 'Revogar administração' if user.administrator else 'Conceder administração' }}
+                    </button>
+                  </form>
+                  {% endif %}
+                  <form method="post" action="/admin/users">
+                    <input type="hidden" name="csrf" value="{{ csrf }}">
+                    <input type="hidden" name="action" value="active">
+                    <input type="hidden" name="user_id" value="{{ user.id }}">
+                    <button class="btn {{ 'btn-danger-outline' if user.active else 'btn-secondary' }} btn-sm" type="submit" name="value" value="{{ 'revoke' if user.active else 'grant' }}">
+                      {{ 'Desativar' if user.active else 'Ativar' }}
+                    </button>
+                  </form>
+                </div>
+              </div>
+
+              <div class="user-controls-grid">
+                <form method="post" action="/admin/users" class="user-control-form">
+                  <input type="hidden" name="csrf" value="{{ csrf }}">
+                  <input type="hidden" name="action" value="module">
+                  <input type="hidden" name="user_id" value="{{ user.id }}">
+                  <label class="form-label" for="mod-{{ user.id }}">Módulo</label>
+                  <select class="form-select" id="mod-{{ user.id }}" name="module">
+                    <option value="vacations">Férias</option>
+                    <option value="asos">ASO</option>
+                  </select>
+                  <div class="user-control-actions">
+                    <button class="btn btn-secondary btn-sm" type="submit" name="value" value="grant">Conceder</button>
+                    <button class="btn btn-danger-outline btn-sm" type="submit" name="value" value="revoke">Revogar</button>
+                  </div>
+                </form>
+
+                <form method="post" action="/admin/users" class="user-control-form">
+                  <input type="hidden" name="csrf" value="{{ csrf }}">
+                  <input type="hidden" name="action" value="company">
+                  <input type="hidden" name="user_id" value="{{ user.id }}">
+                  <label class="form-label" for="comp-{{ user.id }}">Empresa</label>
+                  <select class="form-select" id="comp-{{ user.id }}" name="company" required>
+                    <option value="">Selecione uma empresa</option>
+                    {% for company in companies %}
+                    <option value="{{ company.id }}">{{ company.id }} — {{ company.name }}</option>
+                    {% endfor %}
+                    {% for company_id in user_companies if company_id not in company_ids %}
+                    <option value="{{ company_id }}">{{ company_id }} — não consta no snapshot</option>
+                    {% endfor %}
+                  </select>
+                  <div class="user-control-actions">
+                    <button class="btn btn-secondary btn-sm" type="submit" name="value" value="grant">Conceder</button>
+                    <button class="btn btn-danger-outline btn-sm" type="submit" name="value" value="revoke">Revogar</button>
+                  </div>
+                </form>
+
+                <form method="post" action="/admin/users" class="user-control-form">
+                  <input type="hidden" name="csrf" value="{{ csrf }}">
+                  <input type="hidden" name="action" value="password">
+                  <input type="hidden" name="user_id" value="{{ user.id }}">
+                  <label class="form-label" for="pwd-{{ user.id }}">Nova senha</label>
+                  <input class="form-control" id="pwd-{{ user.id }}" name="password" type="password" placeholder="••••••••" required autocomplete="new-password">
+                  <button class="btn btn-secondary btn-sm" type="submit">{{ icon('key', 'app-icon app-icon-sm') }} Redefinir senha</button>
+                </form>
+              </div>
+            </div>
+          </td>
+        </tr>
+      {% else %}
+        <tr>
+          <td colspan="6">
+            <div class="empty-state">
+              <span class="empty-state-icon">{{ icon('users', 'app-icon app-icon-lg') }}</span>
+              <strong>Nenhum usuário encontrado</strong>
+              <span>Crie a primeira conta utilizando o formulário acima.</span>
+            </div>
+          </td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
 </section>
-{% endfor %}
 {% endblock %}
