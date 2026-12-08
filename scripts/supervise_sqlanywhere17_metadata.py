@@ -27,6 +27,9 @@ CANDIDATES = Path(__file__).with_name("select_homologation_candidates.py")
 COMPANY_RELATION = Path(__file__).with_name("diagnose_company_relationship.py")
 COMPANY_FUNCTIONAL = Path(__file__).with_name("diagnose_company_functional.py")
 VACATION_DIAGNOSTIC = Path(__file__).with_name("diagnose_vacation_discrepancy.py")
+FERIAS_HOMOLOGACAO = Path(__file__).with_name("homologacao") / "diagnose_ferias_sqlanywhere17.py"
+DEFAULT_FERIAS_HOMOLOGACAO_MEMORY_MB = 256
+DEFAULT_FERIAS_HOMOLOGACAO_TIMEOUT_SECONDS = 30
 SNAPSHOT_PREFLIGHT = Path(__file__).with_name("verify_snapshot_availability.py")
 ASO_DISCOVERY = Path(__file__).with_name("discover_aso_metadata.py")
 ASO_DETAIL = Path(__file__).with_name("detail_aso_candidates.py")
@@ -590,6 +593,15 @@ def _load_vacation_diagnostic():
     return module
 
 
+def _load_ferias_homologacao():
+    spec = importlib.util.spec_from_file_location("ibd_ferias_homologacao", FERIAS_HOMOLOGACAO)
+    if spec is None or spec.loader is None:
+        raise ValueError("coletor indisponivel")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 def _load_snapshot_preflight():
     spec = importlib.util.spec_from_file_location("ibd_snapshot_preflight", SNAPSHOT_PREFLIGHT)
     if spec is None or spec.loader is None:
@@ -765,7 +777,7 @@ def _worker():
             _divergence_inputs(values['empresa'], values['data_base'], values['segunda_data_base'])
             print(json.dumps({'status': 'INCONCLUSIVO', 'motivo': 'modo_bloqueado'}))
             return 2
-        expected = SHMEM_FIELDS if mode in ("diagnosticar-relacionamento", "verificar-snapshot", "descobrir-metadados-aso", "listar-candidatos-aso", "detalhar-candidatos-aso") else (SHMEM_FIELDS + ("apos", "data_base")) if mode == "selecionar-candidatas" else (SHMEM_FIELDS + ("empresa", "data_base")) if mode in ("semantico", "diagnosticar-empresa", "diagnosticar-ferias", "diagnosticar-fontes-aso") else (
+        expected = SHMEM_FIELDS if mode in ("diagnosticar-relacionamento", "verificar-snapshot", "descobrir-metadados-aso", "listar-candidatos-aso", "detalhar-candidatos-aso") else (SHMEM_FIELDS + ("apos", "data_base")) if mode == "selecionar-candidatas" else (SHMEM_FIELDS + ("empresa", "data_base")) if mode in ("semantico", "diagnosticar-empresa", "diagnosticar-ferias", "diagnosticar-ferias-homologacao", "diagnosticar-fontes-aso") else (
             SHMEM_FIELDS + ("apos",)) if mode == "listar-empresas" else (
             ISOLATED_FIELDS if mode == "extracao-isolada" else SHMEM_FIELDS if mode == "shmem" else FIELDS)
         if mode == "extracao-isolada" and ("snapshot_version" in values or "fonte_aso" in values):
@@ -774,11 +786,14 @@ def _worker():
             expected = expected + ("retorno_identificador",)
         if mode == "extracao-isolada" and "intervalo_passadas" in values:
             expected = expected + ("intervalo_passadas",)
-        if mode not in ("tls", "shmem", "semantico", "listar-empresas", "extracao-isolada", "selecionar-candidatas", "diagnosticar-relacionamento", "diagnosticar-empresa", "diagnosticar-ferias", "verificar-snapshot", "descobrir-metadados-aso", "listar-candidatos-aso", "detalhar-candidatos-aso", "diagnosticar-fontes-aso") or set(values) != set(expected):
+        if mode not in ("tls", "shmem", "semantico", "listar-empresas", "extracao-isolada", "selecionar-candidatas", "diagnosticar-relacionamento", "diagnosticar-empresa", "diagnosticar-ferias", "diagnosticar-ferias-homologacao", "verificar-snapshot", "descobrir-metadados-aso", "listar-candidatos-aso", "detalhar-candidatos-aso", "diagnosticar-fontes-aso") or set(values) != set(expected):
             raise ValueError("entrada inválida")
         if mode == "diagnosticar-fontes-aso":
             sources = _load_aso_sources()
             sources.inputs(values.pop("empresa"), values.pop("data_base"))
+        elif mode == "diagnosticar-ferias-homologacao":
+            ferias_homologacao = _load_ferias_homologacao()
+            company, day = ferias_homologacao.inputs(values.pop("empresa"), values.pop("data_base"))
         elif mode in ("diagnosticar-empresa", "diagnosticar-ferias"):
             functional = _load_company_functional()
             company, day = functional.inputs(values.pop("empresa"), values.pop("data_base"))
@@ -898,6 +913,17 @@ def _worker():
             preflight = _load_snapshot_preflight()
             report = verifier.run_shmem(connect, **values, _collector=preflight.collect)
             preflight.validate(report)
+            print(json.dumps(report, ensure_ascii=True, sort_keys=True))
+            return 0
+        if mode == "diagnosticar-ferias-homologacao":
+            report = verifier.run_shmem(
+                connect,
+                **values,
+                _collector=lambda connection: ferias_homologacao.collect_ferias_metadata(
+                    connection, company=company, reference_date=day.isoformat()
+                ),
+            )
+            ferias_homologacao.validate(report, company, day.isoformat())
             print(json.dumps(report, ensure_ascii=True, sort_keys=True))
             return 0
         if mode == "diagnosticar-ferias":
@@ -1026,9 +1052,9 @@ def _load_https_sender():
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Supervisor SQL Anywhere 17 para metadados e extração isolada")
     parser.add_argument("--execucao-autorizada", action="store_true")
-    parser.add_argument("--timeout", type=int, default=120, choices=range(1, 601), metavar="SEGUNDOS")
+    parser.add_argument("--timeout", type=int, default=None, choices=range(1, 601), metavar="SEGUNDOS")
     parser.add_argument("--limite-memoria-mb", metavar="MIB")
-    parser.add_argument("--modo", choices=("tls", "shmem", "semantico", "listar-empresas", "extracao-isolada", "selecionar-candidatas", "diagnosticar-relacionamento", "diagnosticar-empresa", "diagnosticar-ferias", "verificar-snapshot", "descobrir-metadados-aso", "listar-candidatos-aso", "detalhar-candidatos-aso", "diagnosticar-fontes-aso", "diagnosticar-divergencia-funcional"), default="tls")
+    parser.add_argument("--modo", choices=("tls", "shmem", "semantico", "listar-empresas", "extracao-isolada", "selecionar-candidatas", "diagnosticar-relacionamento", "diagnosticar-empresa", "diagnosticar-ferias", "diagnosticar-ferias-homologacao", "verificar-snapshot", "descobrir-metadados-aso", "listar-candidatos-aso", "detalhar-candidatos-aso", "diagnosticar-fontes-aso", "diagnosticar-divergencia-funcional"), default="tls")
     parser.add_argument("--empresa", action="append")
     parser.add_argument("--data-base")
     parser.add_argument("--segunda-data-base")
@@ -1048,9 +1074,19 @@ def main(argv=None):
         return 2
     execution_lock = None
     try:
-        memory_limit_bytes = (
-            _parse_memory_limit_mb(args.limite_memoria_mb)
+        effective_timeout = (
+            args.timeout
+            if args.timeout is not None
+            else (DEFAULT_FERIAS_HOMOLOGACAO_TIMEOUT_SECONDS if args.modo == "diagnosticar-ferias-homologacao" else 120)
+        )
+        effective_memory_mb = (
+            args.limite_memoria_mb
             if args.limite_memoria_mb is not None
+            else (str(DEFAULT_FERIAS_HOMOLOGACAO_MEMORY_MB) if args.modo == "diagnosticar-ferias-homologacao" else None)
+        )
+        memory_limit_bytes = (
+            _parse_memory_limit_mb(effective_memory_mb)
+            if effective_memory_mb is not None
             else None
         )
         if args.enviar_https:
@@ -1073,6 +1109,10 @@ def main(argv=None):
             if args.apos is not None or args.contrato is not None or args.empresa is None or len(args.empresa) != 1:
                 raise ValueError("parametros invalidos")
             _load_aso_sources().inputs(args.empresa[0], args.data_base)
+        elif args.modo == "diagnosticar-ferias-homologacao":
+            if args.apos is not None or args.contrato is not None or args.empresa is None or len(args.empresa) != 1:
+                raise ValueError("parâmetros inválidos")
+            company, day = _load_ferias_homologacao().inputs(args.empresa[0], args.data_base)
         elif args.modo in ("diagnosticar-empresa", "diagnosticar-ferias"):
             if args.apos is not None or args.contrato is not None or args.empresa is None or len(args.empresa) != 1:
                 raise ValueError("parâmetros inválidos")
@@ -1113,11 +1153,11 @@ def main(argv=None):
         execution_lock = SingleExecutionLock(DEFAULT_LOCK_NAME).acquire()
         with warnings.catch_warnings():
             warnings.simplefilter("error", getpass.GetPassWarning)
-            fields = SHMEM_FIELDS if args.modo in ("shmem", "semantico", "listar-empresas", "extracao-isolada", "selecionar-candidatas", "diagnosticar-relacionamento", "diagnosticar-empresa", "diagnosticar-ferias", "verificar-snapshot", "descobrir-metadados-aso", "listar-candidatos-aso", "detalhar-candidatos-aso", "diagnosticar-fontes-aso") else FIELDS
+            fields = SHMEM_FIELDS if args.modo in ("shmem", "semantico", "listar-empresas", "extracao-isolada", "selecionar-candidatas", "diagnosticar-relacionamento", "diagnosticar-empresa", "diagnosticar-ferias", "diagnosticar-ferias-homologacao", "verificar-snapshot", "descobrir-metadados-aso", "listar-candidatos-aso", "detalhar-candidatos-aso", "diagnosticar-fontes-aso") else FIELDS
             values = {field: getpass.getpass(f"Informe {field} (entrada oculta): ") for field in fields}
             if args.modo == "diagnosticar-fontes-aso":
                 values.update(mode=args.modo, empresa=args.empresa[0], data_base=args.data_base)
-            elif args.modo in ("diagnosticar-empresa", "diagnosticar-ferias"):
+            elif args.modo in ("diagnosticar-empresa", "diagnosticar-ferias", "diagnosticar-ferias-homologacao"):
                 values.update(mode=args.modo, empresa=str(company), data_base=day.isoformat())
             elif args.modo in ("verificar-snapshot", "descobrir-metadados-aso", "listar-candidatos-aso", "detalhar-candidatos-aso", "diagnosticar-fontes-aso"):
                 values["mode"] = args.modo
@@ -1147,9 +1187,9 @@ def main(argv=None):
         _MAIN_LOCK_CTX.held = execution_lock.name
         try:
             if memory_limit_bytes is None:
-                result = supervise([sys.executable, "-I", "-B", str(Path(__file__).resolve()), "--worker"], payload, args.timeout)
+                result = supervise([sys.executable, "-I", "-B", str(Path(__file__).resolve()), "--worker"], payload, effective_timeout)
             else:
-                result = supervise([sys.executable, "-I", "-B", str(Path(__file__).resolve()), "--worker"], payload, args.timeout,
+                result = supervise([sys.executable, "-I", "-B", str(Path(__file__).resolve()), "--worker"], payload, effective_timeout,
                                    memory_limit_bytes=memory_limit_bytes)
         finally:
             _MAIN_LOCK_CTX.held = None
@@ -1248,6 +1288,12 @@ def main(argv=None):
             return 0
         if args.modo == "verificar-snapshot":
             _load_snapshot_preflight().validate(report)
+            if result["exit_code"] != 0:
+                raise ValueError("resultado invalido")
+            print(json.dumps(report, ensure_ascii=True, sort_keys=True))
+            return 0
+        if args.modo == "diagnosticar-ferias-homologacao":
+            _load_ferias_homologacao().validate(report, company, day.isoformat())
             if result["exit_code"] != 0:
                 raise ValueError("resultado invalido")
             print(json.dumps(report, ensure_ascii=True, sort_keys=True))
