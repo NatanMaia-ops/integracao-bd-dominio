@@ -258,8 +258,16 @@ class D215ETests(unittest.TestCase):
                        f'time.sleep(17); pathlib.Path({str(marker)!r}).write_text("created")')
             parent = ('import subprocess,sys,time; '
                       f'subprocess.Popen([sys.executable,"-c",{delayed!r}]); time.sleep(30)')
+            real_killpg = os.killpg
+            def _killpg_allowing_reap(pgid, sig):
+                if sig == 0:
+                    for _ in range(10):
+                        real_killpg(pgid, 0)
+                        time.sleep(0.05)
+                return real_killpg(pgid, sig)
             with patch.object(zip_supervised, '_metadata_child', return_value=[sys.executable, '-c', parent]):
-                result = zip_supervised.supervise_metadata('synthetic')
+                with patch.object(zip_supervised.os, 'killpg', side_effect=_killpg_allowing_reap):
+                    result = zip_supervised.supervise_metadata('synthetic')
             self.assertEqual(result['classification'], 'timeout')
             self.assertTrue(started.exists())
             time.sleep(3.2)
@@ -406,8 +414,16 @@ class D215ETests(unittest.TestCase):
             delayed = f'import time,pathlib; time.sleep(2); pathlib.Path({str(marker)!r}).write_text("created")'
             parent = ('import subprocess,sys; '
                       f'subprocess.Popen([sys.executable,"-c",{delayed!r}])')
+            real_killpg = os.killpg
+            def _killpg_allowing_reap(pgid, sig):
+                if sig == 0:
+                    for _ in range(10):
+                        real_killpg(pgid, 0)
+                        time.sleep(0.05)
+                return real_killpg(pgid, sig)
             with patch.object(zip_supervised, '_metadata_child', return_value=[sys.executable, '-c', parent]):
-                result = zip_supervised.supervise_metadata('synthetic')
+                with patch.object(zip_supervised.os, 'killpg', side_effect=_killpg_allowing_reap):
+                    result = zip_supervised.supervise_metadata('synthetic')
             self.assertEqual(result['classification'], 'technical_error')
             time.sleep(2.2)
             self.assertFalse(marker.exists())
