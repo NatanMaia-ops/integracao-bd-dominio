@@ -97,7 +97,7 @@ Ao concluir ME-02 a ME-04, apresentar um único relatório consolidado: requisit
 | ME-02 | Implementada localmente; testes sintéticos aprovados; não homologada |
 | ME-03 | Implementada localmente (escopo já era aplicado por `AuthorizedSource`; verificado por testes); não homologada |
 | ME-04 | Implementada localmente (recência por empresa, identificação da empresa); não homologada |
-| ME-05 | Preparação local iniciada: `tests/test_me05_local_e2e.py` encadeia extração simulada, dupla leitura por empresa, importação e interface (AC-02/03/04/05/07/14/15). Faltam HTTPS/receiver real, build da imagem (Docker exige autorização específica) e a matriz AC-09 a AC-13/16 em ambiente integrado |
+| ME-05 | Homologação integrada **local** sintética executada em 09/12/2026 (ver abaixo); não equivale a homologação na VPS |
 | ME-06 | Pendente; autorização operacional separada |
 
 ### Resumo de progresso (ME-02 a ME-04)
@@ -116,6 +116,24 @@ Ao concluir ME-02 a ME-04, apresentar um único relatório consolidado: requisit
 **Testes (sintéticos, Windows, execução local):** `tests/test_me02_sync_import.py` (19), `tests/test_me03_me04_web.py` (7). Regressão completa: 3157 aprovados, 129 ignorados (específicos de POSIX/Docker/plataforma), 0 falhas.
 
 **Limitações:** nada foi exercido contra SQL Anywhere, VPS ou HTTPS reais; o receiver HTTPS não foi alterado (já valida o escopo por credencial); homologação ponta a ponta é a ME-05. O receptor em produção precisa ser configurado com o escopo para ativar a importação por empresa.
+
+### Resultado da ME-05 (homologação integrada local, 09/12/2026)
+
+- **Imagem:** `ibd-me05:local`, build local do `Dockerfile` do repositório a partir de `25a7ac0` (+ Compose alterados nesta etapa), ID `sha256:8c68b82577600bd431a2a7f78b78d57083fa75c62c194dc36a794ece8a604018`. Não houve push ao GHCR, digest de registro nem uso de CI.
+- **Smoke A1 legado** (`scripts/devops/smoke_a1_compose.py`, sem escopo no receptor): `DEVOPS_A1_COMPOSE_SMOKE=PASS` (receiver, importer sem rede, web, manutenção, compatibilidade dos três SQLite por UID).
+- **Smoke multiempresa** (`scripts/devops/smoke_me05_multicompany.py`): `ME05_INTEGRATED_SMOKE=PASS (20/20)`. Cadeia real em containers: publicação HTTPS via proxy TLS interno -> https-receiver -> inbox -> importer (`network_mode: none`) -> SQLite -> web em modo individual e PDFs, sem portas publicadas. Cobertura:
+  - ativação explícita: Compose passa `IBD_IMPORT_COMPANIES` (vazio = legado); com a variável ausente o importer substitui o banco inteiro (AC-01) e, ao ativá-la, o mesmo banco migra de forma aditiva;
+  - AC-02, AC-03/14, AC-04, AC-05, AC-08, AC-09, AC-10 (falha real de gravação com painel somente leitura, painel idêntico, recuperação na rodada seguinte), AC-11, AC-12, AC-13, AC-15 (reprocessamento e reinício do web);
+  - usuários `scope1`, `scope12`, `noscope` e administrador com empresas 1 a 4: cada um vê somente seu escopo em páginas, indicadores e PDFs, inclusive por URL alterada.
+- **Regressão local completa:** 3158 aprovados, 129 ignorados, 0 falhas.
+- **Cobertura por testes unitários/locais, não pela cadeia integrada:** AC-06 e AC-07 (extração e dupla leitura por empresa, em `tests/test_me02_sync_import.py` e `tests/test_me05_local_e2e.py`), porque o produtor roda no Windows com SQL Anywhere/DPAPI. AC-16: contrato v3 e fluxo A1 cobertos pela regressão e pelo smoke A1.
+- **Mudança operacional proposta:** `IBD_IMPORT_COMPANIES` em `deploy/i25/compose.json` e `deploy/staging/compose.easypanel.yml` (padrão vazio, sem efeito até ser definido). O staging só muda se essa variável for configurada e uma nova imagem for implantada manualmente.
+
+**Impedimentos e limitações restantes (ME-05):**
+1. O produtor Windows (`sync_operacional_windows.py --empresas`, supervisor, DPAPI, ODBC, SQL Anywhere) não foi exercido de ponta a ponta; só por mocks e fixtures SQLite. A emissão ao receiver foi simulada por um cliente HTTPS sintético com o mesmo `https_client`.
+2. A recência "desatualizado" por empresa não pôde ser observada na cadeia integrada (exigiria 48 h); está coberta em `tests/test_me03_me04_web.py`.
+3. Falta imagem com digest de registro e implantação manual no staging (exige autorização específica e CI/GHCR).
+4. A homologação local não equivale à da VPS. Para a ME-06 permanecem os pré-requisitos da seção 7.
 
 ## 9. Decisões ainda não fechadas
 

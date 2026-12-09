@@ -159,6 +159,7 @@ services:
       IBD_CUSTODY_RECEIPTS_DIR: /receipts
       IBD_SQLITE_READ_GID: "10001"
       IBD_ALLOW_SNAPSHOT_V3: "yes"
+      IBD_IMPORT_COMPANIES: ${IBD_IMPORT_COMPANIES:-}
     volumes:
       - type: volume
         source: receiver

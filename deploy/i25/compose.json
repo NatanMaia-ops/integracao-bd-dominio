@@ -59,7 +59,7 @@
       "mem_limit": "512m",
       "cpus": 1.0,
       "tmpfs": ["/tmp:rw,noexec,nosuid,nodev,size=32m"],
-      "environment": {"IBD_INBOX_SENDER_UID":"10003","IBD_INBOX_SHARED_GID":"10003","IBD_RECEIVER_STATE_DIR":"/receiver/control","IBD_RECEIVER_CUSTODY_DIR":"/custody","IBD_CUSTODY_RECEIPTS_DIR":"/receipts","IBD_SQLITE_READ_GID":"10001","IBD_ALLOW_SNAPSHOT_V3":"${IBD_ALLOW_SNAPSHOT_V3:-no}"},
+      "environment": {"IBD_INBOX_SENDER_UID":"10003","IBD_INBOX_SHARED_GID":"10003","IBD_RECEIVER_STATE_DIR":"/receiver/control","IBD_RECEIVER_CUSTODY_DIR":"/custody","IBD_CUSTODY_RECEIPTS_DIR":"/receipts","IBD_SQLITE_READ_GID":"10001","IBD_ALLOW_SNAPSHOT_V3":"${IBD_ALLOW_SNAPSHOT_V3:-no}","IBD_IMPORT_COMPANIES":"${IBD_IMPORT_COMPANIES:-}"},
       "volumes": [{"type":"volume","source":"receiver","target":"/receiver"},{"type":"volume","source":"inbox","target":"/receiver/inbox"},{"type":"volume","source":"custody","target":"/custody"},{"type":"volume","source":"receipts","target":"/receipts"},{"type":"volume","source":"panel","target":"/panel"}],
       "entrypoint": ["python","-m","integracao_bd_dominio.sync"],
       "command": ["--inbox","/receiver/inbox","--database","/panel/painel.sqlite3"],
