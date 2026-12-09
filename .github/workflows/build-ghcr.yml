@@ -52,7 +52,7 @@ jobs:
           cache-dependency-glob: "uv.lock"
 
       - name: Install locked smoke dependencies
-        run: uv sync --locked --no-install-project --no-dev --group dev
+        run: uv sync --locked --no-install-project --only-group dev
 
       - name: Run synthetic A1 operational smoke test on local image
         run: |
