@@ -1,6 +1,7 @@
 """ME-06.4: painel com as 131 empresas candidatas (códigos reais do inventário; dados 100% sintéticos)."""
 
 import re
+import secrets
 import time
 from datetime import UTC, date, datetime, timedelta
 from io import BytesIO
@@ -46,7 +47,7 @@ def make_client(monkeypatch, database):
     monkeypatch.setenv("IBD_SQLITE_PATH", str(database))
     monkeypatch.setenv("IBD_WEB_USER", "synthetic")
     monkeypatch.setenv("IBD_WEB_PASSWORD", "synthetic-password")
-    monkeypatch.setenv("IBD_WEB_SESSION_SECRET", "synthetic-secret-for-tests-at-least-32")
+    monkeypatch.setenv("IBD_WEB_SESSION_SECRET", secrets.token_urlsafe(48))
 
     def make(companies):
         monkeypatch.setenv("IBD_WEB_COMPANY_AUTHORIZATION", '{"synthetic":%s}' % list(companies))
