@@ -24,6 +24,26 @@ def validate_extraction_companies(value):
     return tuple(value)
 
 
+def parse_extraction_companies(raw):
+    """Aceita lista JSON ('[1, 2]'), CSV ('1,2') ou código único ('1')."""
+    if type(raw) in (list, tuple):
+        return validate_extraction_companies(raw)
+    if type(raw) is int:
+        return validate_extraction_companies((raw,))
+    if type(raw) is not str or not raw.strip():
+        raise ValueError("Escopo de empresas para extração inválido")
+    text = raw.strip()
+    if text.startswith("["):
+        try:
+            return validate_extraction_companies(json.loads(text))
+        except (ValueError, TypeError, RecursionError):
+            raise ValueError("Escopo de empresas para extração inválido") from None
+    parts = [part.strip() for part in text.split(",")]
+    if any(not part.isascii() or not part.isdecimal() for part in parts):
+        raise ValueError("Escopo de empresas para extração inválido")
+    return validate_extraction_companies(tuple(int(part) for part in parts))
+
+
 class AllCompaniesNotImplemented(ValueError):
     """A descoberta integral ainda não está disponível para execução."""
 

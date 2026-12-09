@@ -37,6 +37,7 @@ def extract_after_guard(
     pass_interval_seconds=DEFAULT_PASS_INTERVAL_SECONDS,
     sleep_fn=time.sleep,
     return_metadata=False,
+    isolate_company_failures=False,
 ):
     """Executa duas passadas independentes via run_shmem e retorna a segunda passada validada.
 
@@ -90,13 +91,16 @@ def extract_after_guard(
                 approved_companies=scope,
                 snapshot_version=snapshot_version,
                 reference_date=reference_date,
+                **({"isolate_company_failures": True} if isolate_company_failures else {}),
                 **({"fonte_aso": fonte_aso} if snapshot_version == 3 else {}),
             )
             validate_snapshot(snap, allow_v3=snapshot_version == 3)
+            extracted_ids = {row["codi_emp"] for row in snap["companies"]}
             if (
                 snap["version"] != snapshot_version
                 or (snapshot_version == 3 and snap["fonte_aso"] != fonte_aso)
-                or {row["codi_emp"] for row in snap["companies"]} != set(scope)
+                or (not extracted_ids if isolate_company_failures else extracted_ids != set(scope))
+                or not extracted_ids <= set(scope)
             ):
                 raise ValueError("Snapshot incompatível com escopo autorizado")
             return snap, observation
@@ -135,10 +139,12 @@ def extract_after_guard(
 
     snapshot = result.snapshot if return_metadata else result
     validate_snapshot(snapshot, allow_v3=snapshot_version == 3)
+    extracted_ids = {row["codi_emp"] for row in snapshot["companies"]}
     if (
         snapshot["version"] != snapshot_version
         or (snapshot_version == 3 and snapshot["fonte_aso"] != fonte_aso)
-        or {row["codi_emp"] for row in snapshot["companies"]} != set(scope)
+        or (not extracted_ids if isolate_company_failures else extracted_ids != set(scope))
+        or not extracted_ids <= set(scope)
     ):
         raise ValueError("Snapshot incompatível com escopo autorizado")
     return result

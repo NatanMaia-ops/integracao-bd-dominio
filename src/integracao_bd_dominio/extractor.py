@@ -141,14 +141,85 @@ def _discover_companies(connection, *, batch_size=128):
 def extract_snapshot(
     connection, *, classify_employee=None, after_companies=None, reference_date=None,
     snapshot_version=None, approved_companies=None, fonte_aso=None,
+    isolate_company_failures=False, return_failures=False,
 ):
-    """Consulta as quatro entidades e rejeita resultados incompletos ou inválidos."""
+    """Consulta as quatro entidades e rejeita resultados incompletos ou inválidos.
+
+    Com isolate_company_failures=True, falhas em uma empresa autorizada não
+    interrompem a extração das demais; falha apenas se nenhuma empresa tiver êxito.
+    """
     scope = executable_extraction_scope(approved_companies)
-    return _extract_snapshot_for_scope(
+    if not isolate_company_failures:
+        snapshot = _extract_snapshot_for_scope(
+            connection, scope, classify_employee=classify_employee,
+            after_companies=after_companies, reference_date=reference_date,
+            snapshot_version=snapshot_version, fonte_aso=fonte_aso,
+        )
+        return (snapshot, {}) if return_failures else snapshot
+    return _extract_isolated_multi_company(
         connection, scope, classify_employee=classify_employee,
         after_companies=after_companies, reference_date=reference_date,
         snapshot_version=snapshot_version, fonte_aso=fonte_aso,
+        return_failures=return_failures,
     )
+
+
+def _extract_isolated_multi_company(
+    connection, scope, *, classify_employee=None, after_companies=None,
+    reference_date=None, snapshot_version=None, fonte_aso=None, return_failures=False,
+):
+    version = VERSION if snapshot_version is None else snapshot_version
+    limits = data_limits()
+    companies, employees, vacations, certificates = [], [], [], []
+    failures = {}
+    for company in scope:
+        try:
+            part = _extract_snapshot_for_scope(
+                connection, (company,), classify_employee=classify_employee,
+                after_companies=after_companies, reference_date=reference_date,
+                snapshot_version=snapshot_version, fonte_aso=fonte_aso,
+            )
+        except Exception as error:
+            failures[company] = type(error).__name__
+            continue
+        companies.extend(part["companies"])
+        employees.extend(part["employees"])
+        vacations.extend(part["vacations"])
+        certificates.extend(part["certificates"])
+    if not companies:
+        raise ValueError("Nenhuma empresa autorizada pôde ser extraída")
+    for data, kind in zip(
+        (companies, employees, vacations, certificates),
+        ("companies", "employees", "vacations", "certificates"),
+        strict=True,
+    ):
+        if len(data) > getattr(limits, kind):
+            raise ValueError(f"Limite de registros excedido: {kind}")
+    snapshot = {
+        "snapshot_id": str(uuid4()),
+        "version": version,
+        "generated_at": datetime.now(UTC).isoformat(),
+        "companies": sorted(companies, key=lambda row: (row["codi_emp"],)),
+        "employees": sorted(employees, key=lambda row: (row["codi_emp"], row["i_empregados"])),
+        "vacations": sorted(
+            vacations,
+            key=lambda row: (row["codi_emp"], row["i_empregados"], row["i_ferias_aquisitivos"]),
+        ),
+        "certificates": sorted(
+            certificates,
+            key=(
+                (lambda row: (row["codi_emp"], row["i_empregados"], row["fonte_aso"], row["id_aso_origem"]))
+                if version == 3
+                else (lambda row: (row["codi_emp"], row["i_empregados"], row["i_atestado_ocupacional"]))
+            ),
+        ),
+    }
+    if version == 3:
+        snapshot["fonte_aso"] = fonte_aso
+        validated = validate_snapshot(snapshot, allow_v3=True)
+    else:
+        validated = validate_snapshot(snapshot)
+    return (validated, failures) if return_failures else validated
 
 
 def _extract_snapshot_for_scope(
