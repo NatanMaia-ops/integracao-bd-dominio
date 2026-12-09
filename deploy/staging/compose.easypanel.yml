@@ -3,8 +3,6 @@
 # Consolida deploy/i25/compose.json + deploy/staging/compose.staging.yml preservando
 # identidades A1, read-only, profiles, limites de recursos, isolamento e digest OCI.
 
-name: ibd-staging
-
 services:
   https-receiver:
     image: ${IBD_IMAGE:-ghcr.io/natanmaia-ops/integracao-bd-dominio@sha256:d5e40da7b8e0435356db7a61cfd1e8ad1bf4f101cc6ee673a02695313af71636}

@@ -84,7 +84,7 @@ def test_easypanel_compose_consolidates_a1_controls_isolation_and_digest():
     base = json.loads(COMPOSE_BASE.read_text(encoding="utf-8"))
     ep_text = STAGING_EASYPANEL.read_text(encoding="utf-8")
 
-    assert "name: ibd-staging" in ep_text
+    assert "com.ibd.project: ibd-staging" in ep_text
     assert "ports:" not in ep_text
     assert "easypanel" not in ep_text.lower().split("services:", 1)[1]  # no easypanel network in compose spec
     assert "networks:\n  proxy:\n    name: ${IBD_PROXY_NETWORK:-ibd-staging-proxy}\n    internal: true" in ep_text

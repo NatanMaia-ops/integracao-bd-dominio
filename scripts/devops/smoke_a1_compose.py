@@ -401,10 +401,21 @@ def main() -> int:
             str(compose_file),
         ]
 
+        compose_text = compose_file.read_text(encoding="utf-8")
+        uses_external_resources = '"external":true' in compose_text or '"external": true' in compose_text or "external: true" in compose_text
+
         try:
-            for vol in volumes.values():
-                run_cmd(docker, ["volume", "create", vol], label="create smoke volume", capture=True)
-            run_cmd(docker, ["network", "create", "--internal", network], label="create isolated smoke network", capture=True)
+            if uses_external_resources:
+                for vol in volumes.values():
+                    run_cmd(docker, ["volume", "create", vol], label="create smoke volume", capture=True)
+                run_cmd(docker, ["network", "create", "--internal", network], label="create isolated smoke network", capture=True)
+            else:
+                run_cmd(
+                    docker,
+                    [*compose_base, "--profile", "importer", "--profile", "maintenance", "create"],
+                    label="create compose-managed staging resources",
+                    capture=True,
+                )
 
             run_cmd(
                 docker,
