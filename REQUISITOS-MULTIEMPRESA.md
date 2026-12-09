@@ -97,7 +97,7 @@ Ao concluir ME-02 a ME-04, apresentar um único relatório consolidado: requisit
 | ME-02 | Implementada localmente; testes sintéticos aprovados; não homologada |
 | ME-03 | Implementada localmente (escopo já era aplicado por `AuthorizedSource`; verificado por testes); não homologada |
 | ME-04 | Implementada localmente (recência por empresa, identificação da empresa); não homologada |
-| ME-05 | Pendente |
+| ME-05 | Preparação local iniciada: `tests/test_me05_local_e2e.py` encadeia extração simulada, dupla leitura por empresa, importação e interface (AC-02/03/04/05/07/14/15). Faltam HTTPS/receiver real, build da imagem (Docker exige autorização específica) e a matriz AC-09 a AC-13/16 em ambiente integrado |
 | ME-06 | Pendente; autorização operacional separada |
 
 ### Resumo de progresso (ME-02 a ME-04)
