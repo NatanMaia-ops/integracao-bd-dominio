@@ -96,7 +96,12 @@ def receiver(tmp_path, monkeypatch):
                 "fstat",
                 lambda fd: _OwnedStat(real_os_fstat(fd), sender_uid, shared_gid),
             )
-    return inbox, tmp_path / "panel.sqlite3"
+    old_umask = os.umask(0o027) if os.name != "nt" else None
+    try:
+        yield inbox, tmp_path / "panel.sqlite3"
+    finally:
+        if old_umask is not None:
+            os.umask(old_umask)
 
 
 @pytest.mark.parametrize('enabled', [False, True])

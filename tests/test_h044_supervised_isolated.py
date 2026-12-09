@@ -35,6 +35,8 @@ SUPERVISED_FIXTURE = Path(__file__).with_name("h044_supervisor_worker.py")
 
 @pytest.fixture
 def private_destination(tmp_path):
+    if os.name != "nt":
+        pytest.skip("Destino privado NTFS requer Windows (whoami.exe e DACLs NTFS)")
     who = subprocess.run(["whoami.exe", "/user", "/fo", "csv", "/nh"],
                          capture_output=True, text=True, check=True)
     sid = re.search(r"S-1-5-21-(?:[0-9]+-){3}[0-9]+", who.stdout).group()
