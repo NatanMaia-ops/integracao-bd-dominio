@@ -804,6 +804,8 @@ def _worker():
             expected = expected + ("retorno_identificador",)
         if mode == "extracao-isolada" and "intervalo_passadas" in values:
             expected = expected + ("intervalo_passadas",)
+        if mode == "extracao-isolada" and "isolar_falhas_empresa" in values:
+            expected = expected + ("isolar_falhas_empresa",)
         if mode not in ("tls", "shmem", "semantico", "listar-empresas", "extracao-isolada", "selecionar-candidatas", "diagnosticar-relacionamento", "diagnosticar-empresa", "diagnosticar-ferias", "diagnosticar-ferias-homologacao", "verificar-snapshot", "descobrir-metadados-aso", "listar-candidatos-aso", "detalhar-candidatos-aso", "diagnosticar-fontes-aso") or set(values) != set(expected):
             raise ValueError("entrada inválida")
         if mode == "diagnosticar-fontes-aso":
@@ -833,6 +835,9 @@ def _worker():
             return_identifier = values.pop('retorno_identificador', 'no')
             if return_identifier not in ('yes', 'no'):
                 raise ValueError('retorno inválido')
+            isolate_failures = values.pop("isolar_falhas_empresa", "no")
+            if isolate_failures not in ("yes", "no"):
+                raise ValueError("isolamento por empresa inválido")
             raw_interval = values.pop("intervalo_passadas", 1.0)
             pass_interval = _parse_pass_interval(raw_interval)
             reference_date = _isolated_reference_date(values.pop("data_base"))
@@ -870,6 +875,7 @@ def _worker():
             snapshot = isolated.extract_after_guard(
                 verifier, connect, companies=scope, reference_date=reference_date,
                 pass_interval_seconds=pass_interval, **version_options, **values,
+                **({"isolate_company_failures": True} if isolate_failures == "yes" else {}),
             )
             stage = "snapshot_v1_invalido"
             payload = isolated.encode_snapshot(snapshot, **({"snapshot_version": 3} if isolated_version == "3" else {}))
@@ -891,6 +897,10 @@ def _worker():
                 if type(identifier) is not str or str(UUID(identifier)) != identifier or identifier != snapshot['snapshot_id']:
                     raise ValueError('Identificador divergente')
                 result['snapshot_id'] = identifier
+            if isolate_failures == "yes":
+                published = sorted(row["codi_emp"] for row in snapshot["companies"])
+                result["empresas"] = published
+                result["omitidas"] = sorted(set(scope) - set(published))
             print(json.dumps(result))
             return 0
         if mode == "diagnosticar-fontes-aso":

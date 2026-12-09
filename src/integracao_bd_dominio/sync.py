@@ -22,13 +22,14 @@ from typing import Protocol
 from uuid import UUID, uuid4
 
 from integracao_bd_dominio import incidents
-from integracao_bd_dominio.config import executable_extraction_scope, snapshot_v3_enabled
+from integracao_bd_dominio.config import executable_extraction_scope, parse_extraction_companies, snapshot_v3_enabled
 from integracao_bd_dominio.extractor import extract_snapshot, write_snapshot
 from integracao_bd_dominio.limits import data_limits
 from integracao_bd_dominio.snapshots import (
     SnapshotRejected,
     _sqlite_read_gid,
     database_path,
+    import_company_snapshot,
     import_snapshot,
     load_snapshot,
     read_snapshot_file,
@@ -1198,9 +1199,23 @@ def _received_or_reject(path, layout, counters):
         return None
 
 
-def import_inbox(inbox_directory, database):
-    """Importa arquivos publicados; o SQLite preserva o último conjunto válido."""
+def _import_scope(authorized_companies):
+    """Escopo multiempresa confiável do receptor (parâmetro ou IBD_IMPORT_COMPANIES); None = legado."""
+    if authorized_companies is None:
+        authorized_companies = os.environ.get("IBD_IMPORT_COMPANIES")
+        if authorized_companies is None or not authorized_companies.strip():
+            return None
+    return frozenset(parse_extraction_companies(authorized_companies))
+
+
+def import_inbox(inbox_directory, database, *, authorized_companies=None):
+    """Importa arquivos publicados; o SQLite preserva o último conjunto válido.
+
+    Com escopo multiempresa configurado no receptor, cada snapshot atualiza somente as suas
+    empresas (todas dentro do escopo) e preserva as demais; sem escopo, vale a substituição integral legada.
+    """
     allow_v3 = snapshot_v3_enabled()
+    scope = _import_scope(authorized_companies)
     layout = receiver_layout(inbox_directory)
     db = database_path(database)
     with exclusive_run(layout.control, "receiver"):
@@ -1272,7 +1287,8 @@ def import_inbox(inbox_directory, database):
                     continue
                 current = load_snapshot(db, allow_v3=allow_v3)
                 if (
-                    current is not None
+                    scope is None
+                    and current is not None
                     and data["snapshot_id"] != current["snapshot_id"]
                 ):
                     candidate_time = datetime.fromisoformat(data["generated_at"])
@@ -1290,8 +1306,16 @@ def import_inbox(inbox_directory, database):
                         _custody_record(target, "superseded", snapshot_id=data["snapshot_id"])
                         continue
                 try:
-                    changed = import_snapshot(db, data, verified_sha256=verified_sha256, allow_v3=allow_v3)
+                    if scope is None:
+                        changed = import_snapshot(db, data, verified_sha256=verified_sha256, allow_v3=allow_v3)
+                    else:
+                        changed = import_company_snapshot(
+                            db, data, authorized_companies=scope,
+                            verified_sha256=verified_sha256, allow_v3=allow_v3)
                 except SnapshotRejected as error:
+                    if error.reason == "stale_snapshot" and scope is not None:
+                        _custody_record(target, "superseded", snapshot_id=data["snapshot_id"])
+                        continue
                     # Recusa determinística dos mesmos bytes: não repetir a cada ciclo.
                     # Ambiente, versão do SQLite ou programação seguem como falha.
                     _custody_record(target, "rejected", reason=error.reason,
@@ -1342,9 +1366,10 @@ def main():
     )
     parser.add_argument("--inbox", required=True)
     parser.add_argument("--database", required=True)
+    parser.add_argument("--empresas", help="Escopo autorizado do receptor (ex.: 6,7,8); ativa importação por empresa")
     args = parser.parse_args()
     try:
-        count = import_inbox(args.inbox, args.database)
+        count = import_inbox(args.inbox, args.database, authorized_companies=args.empresas)
     except (ValueError, OSError, RuntimeError, sqlite3.Error, RecursionError):
         parser.exit(1, "Importação local falhou; último conjunto válido preservado.\n")
     print(f"Snapshots novos importados: {count}")

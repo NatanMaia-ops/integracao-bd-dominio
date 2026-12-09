@@ -28,6 +28,8 @@ SRC_DIR = SCRIPTS_DIR.parent / "src"
 if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
+from integracao_bd_dominio.config import parse_extraction_companies  # noqa: E402
+
 DEFAULT_LOCK_NAME = r"Local\IBD-Sync-Operacional-v3"
 DEFAULT_TIMEOUT_SECONDS = 30
 DEFAULT_MEMORY_LIMIT_BYTES = 256 * 1024 * 1024
@@ -437,10 +439,21 @@ def run_sync(
     supervisor_mod=None,
     sender_mod=None,
     private_mod=None,
+    companies=None,
 ) -> int:
-    """Executa uma rodada única não interativa: mutex -> validação -> worker isolado -> envio HTTPS único."""
-    if company != DEFAULT_COMPANY:
-        raise ValueError("Escopo inicial restrito exclusivamente à empresa 6.")
+    """Executa uma rodada única não interativa: mutex -> validação -> worker isolado -> envio HTTPS único.
+
+    `companies` (lista explícita e validada) ativa o modo multiempresa: falhas e divergências são
+    isoladas por empresa, somente as empresas íntegras são publicadas e o retorno é 3 quando houve
+    publicação parcial. Sem `companies`, vale o comportamento legado restrito à empresa 6.
+    """
+    multi = companies is not None
+    if multi:
+        scope = parse_extraction_companies(companies)
+    else:
+        if company != DEFAULT_COMPANY:
+            raise ValueError("Escopo inicial restrito exclusivamente à empresa 6.")
+        scope = (company,)
     if fonte_aso != DEFAULT_FONTE_ASO:
         raise ValueError("Fonte inicial de ASOs restrita exclusivamente a monitoramento_saude.")
     effective_date = reference_date if reference_date is not None else date.today()
@@ -485,12 +498,13 @@ def run_sync(
                 "uid": creds["uid"],
                 "pwd": creds["pwd"],
                 "destino": creds["destino"],
-                "empresas": json.dumps([company]),
+                "empresas": json.dumps(list(scope)),
                 "contrato": "json-v3",
                 "snapshot_version": "3",
                 "fonte_aso": fonte_aso,
                 "data_base": effective_date.isoformat(),
                 "retorno_identificador": "yes",
+                **({"isolar_falhas_empresa": "yes"} if multi else {}),
             }
             payload = json.dumps(worker_payload_dict, ensure_ascii=True).encode("ascii")
             worker_script = str((SCRIPTS_DIR / "supervise_sqlanywhere17_metadata.py").resolve())
@@ -530,9 +544,10 @@ def run_sync(
                 _write_sanitized_log(log_path, msg)
                 return 2
 
+            expected_keys = {"status", "codigo", "snapshot_id"} | ({"empresas", "omitidas"} if multi else set())
             if (
                 type(report) is not dict
-                or set(report) != {"status", "codigo", "snapshot_id"}
+                or set(report) != expected_keys
                 or report["status"] != "CONCLUIDO"
                 or report["codigo"] != "snapshot_v3_gravado"
                 or type(report["snapshot_id"]) is not str
@@ -542,6 +557,21 @@ def run_sync(
                 print(msg)
                 _write_sanitized_log(log_path, msg)
                 return 2
+
+            published, omitted = list(scope), []
+            if multi:
+                published, omitted = report["empresas"], report["omitidas"]
+                if (
+                    type(published) is not list or type(omitted) is not list or not published
+                    or any(type(item) is not int for item in published + omitted)
+                    or set(published) & set(omitted)
+                    or set(published) | set(omitted) != set(scope)
+                    or len(set(published)) != len(published) or len(set(omitted)) != len(omitted)
+                ):
+                    msg = "INCONCLUSIVO: resultado_isolado_invalido"
+                    print(msg)
+                    _write_sanitized_log(log_path, msg)
+                    return 2
 
             snapshot_id = report["snapshot_id"]
             operator_sid = prv._current_sid(*prv._api())
@@ -556,7 +586,7 @@ def run_sync(
                     sender_id=creds["https_sender_id"],
                     key_id=creds["https_key_id"],
                     secret=secret,
-                    companies=[company],
+                    companies=list(published),
                     snapshot_version=3,
                     fonte_aso=fonte_aso,
                     cafile=creds["https_ca_file"],
@@ -572,6 +602,16 @@ def run_sync(
             finally:
                 secret = b""
 
+            if multi:
+                def _join(items):
+                    return ",".join(str(item) for item in sorted(items)) or "-"
+                status = "CONCLUIDO" if not omitted else "PARCIAL"
+                msg = (f"{status}: sincronizacao_enviada snapshot_id={snapshot_id} "
+                       f"empresas_publicadas={_join(published)} empresas_omitidas={_join(omitted)} "
+                       f"data_base={effective_date.isoformat()}")
+                print(msg)
+                _write_sanitized_log(log_path, msg)
+                return 3 if omitted else 0
             msg = f"CONCLUIDO: sincronizacao_enviada snapshot_id={snapshot_id} data_base={effective_date.isoformat()}"
             print(msg)
             _write_sanitized_log(log_path, msg)
@@ -598,6 +638,7 @@ def main(argv=None) -> int:
     parser.add_argument("--valor", help="Novo valor apenas para campos não sensíveis com --editar-campo")
     parser.add_argument("--credenciais", type=Path, default=default_credentials_path())
     parser.add_argument("--empresa", type=int, default=DEFAULT_COMPANY)
+    parser.add_argument("--empresas", help="Lista explícita de empresas autorizadas (ex.: 6,7,8); ativa o modo multiempresa")
     parser.add_argument("--fonte-aso", default=DEFAULT_FONTE_ASO)
     parser.add_argument("--data-base", help="Data-base opcional YYYY-MM-DD (padrão: data corrente)")
     parser.add_argument("--timeout", type=int, default=DEFAULT_TIMEOUT_SECONDS)
@@ -665,6 +706,7 @@ def main(argv=None) -> int:
     return run_sync(
         credentials_path=args.credenciais,
         company=args.empresa,
+        companies=parse_extraction_companies(args.empresas) if args.empresas is not None else None,
         fonte_aso=args.fonte_aso,
         reference_date=ref_date,
         timeout=args.timeout,

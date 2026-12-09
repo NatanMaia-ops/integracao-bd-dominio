@@ -1,6 +1,7 @@
 """Contrato versionado e armazenamento transacional de snapshots."""
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -289,6 +290,9 @@ def apply_sqlite_permissions(path, *, read_gid=_UNSET_GID):
     path.chmod(0o640)
 
 
+_LOADED_EXTRAS = ("imported_at", "local_import_failure_at", "company_state")
+
+
 class SnapshotRejected(ValueError):
     """Recusa atribuível ao conteúdo do snapshot, não ao ambiente do receptor."""
 
@@ -494,6 +498,169 @@ def import_snapshot(path, snapshot, *, allow_empty=False, authorization_reason=N
         connection.close()
 
 
+_COMPANY_STATE_DDL = (
+    "CREATE TABLE IF NOT EXISTS company_state (codi_emp INTEGER PRIMARY KEY, snapshot_id TEXT NOT NULL, "
+    "generated_at TEXT NOT NULL, imported_at TEXT NOT NULL)"
+)
+
+
+def _row_key(table, row, version):
+    key_fields = TABLES[table][0]
+    if version == 3 and table == "certificates":
+        key_fields = ("codi_emp", "i_empregados", "fonte_aso", "id_aso_origem")
+    return json.dumps([row[field] for field in key_fields])
+
+
+def _company_digest(rows_by_table):
+    """Hash canônico das linhas de uma empresa (independe de ordem e de identificador)."""
+    encoded = json.dumps(
+        {table: sorted(rows_by_table[table], key=lambda row: json.dumps(row, sort_keys=True))
+         for table in TABLES},
+        ensure_ascii=False, sort_keys=True, separators=(",", ":"),
+    ).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def import_company_snapshot(path, snapshot, *, authorized_companies, verified_sha256, allow_v3=True):
+    """Importa por empresa: substitui só as empresas do snapshot e preserva as demais.
+
+    O escopo autorizado vem da configuração do receptor, não do remetente. Cada empresa
+    mantém data própria (company_state); snapshot antigo para a empresa é ignorado, mesma
+    data com conteúdo diferente é conflito e rejeita o snapshot inteiro, sem mutação.
+    Retorna True se alguma empresa foi atualizada.
+    """
+    try:
+        validate_snapshot(snapshot, allow_v3=allow_v3)
+    except ValueError as error:
+        raise SnapshotRejected(str(error), "invalid_snapshot") from None
+    if type(verified_sha256) is not str or not re.fullmatch(r"[0-9a-f]{64}", verified_sha256):
+        raise ValueError("Hash verificado inválido")
+    authorized = frozenset(authorized_companies)
+    incoming = {row["codi_emp"] for row in snapshot["companies"]}
+    if not incoming or not incoming <= authorized:
+        raise SnapshotRejected("Empresa fora do escopo autorizado do receptor", "company_out_of_scope")
+    version = snapshot["version"]
+    db_path = database_path(path)
+    read_gid = _sqlite_read_gid()
+    if not db_path.parent.is_dir():
+        raise ValueError("Diretório do SQLite não existe")
+    if os.name != "nt":
+        try:
+            descriptor = os.open(db_path, os.O_CREAT | os.O_EXCL | os.O_RDWR, 0o600)
+        except FileExistsError:
+            pass
+        else:
+            os.close(descriptor)
+    connection = _open(db_path)
+    try:
+        connection.execute("BEGIN IMMEDIATE")
+        connection.execute(
+            "CREATE TABLE IF NOT EXISTS snapshot_meta (snapshot_id TEXT PRIMARY KEY, version INTEGER NOT NULL, generated_at TEXT NOT NULL, imported_at TEXT NOT NULL)"
+        )
+        connection.execute(
+            "CREATE TABLE IF NOT EXISTS snapshot_rows (kind TEXT NOT NULL, key TEXT NOT NULL, payload TEXT NOT NULL, PRIMARY KEY(kind, key))"
+        )
+        connection.execute("CREATE TABLE IF NOT EXISTS receiver_update_failure (id INTEGER PRIMARY KEY CHECK(id=1), failed_at TEXT NOT NULL)")
+        connection.execute("CREATE TABLE IF NOT EXISTS snapshot_integrity (snapshot_id TEXT PRIMARY KEY, sha256 TEXT NOT NULL)")
+        connection.execute(_COMPANY_STATE_DDL)
+        prior = connection.execute(
+            "SELECT snapshot_id, version, generated_at, imported_at FROM snapshot_meta LIMIT 1"
+        ).fetchone()
+        previous_hash = connection.execute(
+            "SELECT sha256 FROM snapshot_integrity WHERE snapshot_id = ?", (snapshot["snapshot_id"],)
+        ).fetchone()
+        if previous_hash is not None:
+            if previous_hash["sha256"] != verified_sha256:
+                raise SnapshotRejected(
+                    "Identificador de snapshot reutilizado com bytes diferentes", "uuid_hash_conflict")
+            connection.commit()
+            return False
+        if prior is None and connection.execute("SELECT 1 FROM snapshot_rows LIMIT 1").fetchone():
+            raise ValueError("Dados sem metadados de snapshot")
+        if prior is not None and prior["version"] != version:
+            raise ValueError("Versão diferente exige SQLite separado; snapshot anterior preservado")
+        if prior is not None and version == 3 and _stored_v3_source(connection) != snapshot["fonte_aso"]:
+            raise ValueError("Fonte diferente exige SQLite separado")
+        stored = {table: {} for table in TABLES}
+        for table in TABLES:
+            for key, payload in connection.execute(
+                    "SELECT key, payload FROM snapshot_rows WHERE kind = ?", (table,)):
+                row = json.loads(payload)
+                stored[table].setdefault(row["codi_emp"], {})[key] = row
+        states = {row["codi_emp"]: row for row in connection.execute(
+            "SELECT codi_emp, snapshot_id, generated_at, imported_at FROM company_state")}
+        if prior is not None:
+            # Migração aditiva: banco de empresa única sem estado por empresa herda a data do snapshot atual.
+            for code in sorted({code for code in stored["companies"] if code not in states}):
+                connection.execute("INSERT INTO company_state VALUES (?, ?, ?, ?)",
+                                   (code, prior["snapshot_id"], prior["generated_at"], prior["imported_at"]))
+                states[code] = {"codi_emp": code, "generated_at": prior["generated_at"],
+                                "imported_at": prior["imported_at"]}
+        candidate_time = _timestamp(snapshot["generated_at"])
+        to_apply, stale = [], []
+        for code in sorted(incoming):
+            new_rows = {table: [row for row in snapshot[table] if row["codi_emp"] == code] for table in TABLES}
+            state = states.get(code)
+            if state is None:
+                to_apply.append((code, new_rows))
+                continue
+            state_time = _timestamp(state["generated_at"])
+            if timestamp_is_future(state["generated_at"]):
+                floor = _timestamp(state["imported_at"]) - timedelta(seconds=data_limits().future_seconds)
+                is_older = candidate_time < floor
+                is_equal = False
+            else:
+                is_older = candidate_time < state_time
+                is_equal = candidate_time == state_time
+            if is_older:
+                stale.append(code)
+            elif is_equal:
+                current = {table: list(stored[table].get(code, {}).values()) for table in TABLES}
+                if _company_digest(current) != _company_digest(new_rows):
+                    raise SnapshotRejected(
+                        "Mesma data com conteúdo divergente para a empresa", "company_content_conflict")
+            else:
+                to_apply.append((code, new_rows))
+        connection.execute(
+            "INSERT OR IGNORE INTO snapshot_integrity(snapshot_id, sha256) VALUES (?, ?)",
+            (snapshot["snapshot_id"], verified_sha256))
+        if not to_apply:
+            if stale:
+                raise SnapshotRejected("Snapshot mais antigo que o último conjunto válido", "stale_snapshot")
+            connection.commit()
+            return False
+        now_text = datetime.now(UTC).isoformat()
+        for code, new_rows in to_apply:
+            for table in TABLES:
+                for key in stored[table].get(code, {}):
+                    connection.execute("DELETE FROM snapshot_rows WHERE kind = ? AND key = ?", (table, key))
+                connection.executemany(
+                    "INSERT INTO snapshot_rows(kind, key, payload) VALUES (?, ?, ?)",
+                    ((table, _row_key(table, row, version), json.dumps(row, ensure_ascii=False))
+                     for row in new_rows[table]))
+            connection.execute(
+                "INSERT OR REPLACE INTO company_state VALUES (?, ?, ?, ?)",
+                (code, snapshot["snapshot_id"], snapshot["generated_at"], now_text))
+        if version == 3:
+            connection.execute("INSERT OR IGNORE INTO snapshot_rows(kind, key, payload) VALUES (?, ?, ?)",
+                               ("__snapshot_envelope_v3__", "fonte_aso", json.dumps({"fonte_aso": snapshot["fonte_aso"]})))
+        if prior is None or candidate_time > _timestamp(prior["generated_at"]) or timestamp_is_future(prior["generated_at"]):
+            connection.execute("DELETE FROM snapshot_meta")
+            connection.execute("INSERT INTO snapshot_meta VALUES (?, ?, ?, ?)",
+                               (snapshot["snapshot_id"], version, snapshot["generated_at"], now_text))
+        else:
+            connection.execute("UPDATE snapshot_meta SET imported_at = ?", (now_text,))
+        connection.execute("DELETE FROM receiver_update_failure")
+        apply_sqlite_permissions(db_path, read_gid=read_gid)
+        connection.commit()
+        return True
+    except Exception:
+        connection.rollback()
+        raise
+    finally:
+        connection.close()
+
+
 def load_snapshot(path, *, allow_v3=False):
     db_path = database_path(path)
     if not db_path.is_file():
@@ -525,9 +692,12 @@ def load_snapshot(path, *, allow_v3=False):
                     (table,),
                 )
             ]
+        if "company_state" in tables:
+            result["company_state"] = [dict(row) for row in connection.execute(
+                "SELECT codi_emp, snapshot_id, generated_at, imported_at FROM company_state ORDER BY codi_emp")]
         if meta["version"] == 3:
             result["fonte_aso"] = _stored_v3_source(connection)
-            validate_snapshot({key: value for key, value in result.items() if key not in ("imported_at", "local_import_failure_at")}, allow_v3=True)
+            validate_snapshot({key: value for key, value in result.items() if key not in _LOADED_EXTRAS}, allow_v3=True)
         return result
     finally:
         connection.close()

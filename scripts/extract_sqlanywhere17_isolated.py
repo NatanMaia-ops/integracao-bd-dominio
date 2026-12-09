@@ -131,6 +131,7 @@ def extract_after_guard(
             sleep_fn=sleep_fn,
             allow_v3=snapshot_version == 3,
             return_metadata=return_metadata,
+            per_company=isolate_company_failures,
         )
     except DoubleReadInconclusiveError as error:
         if isinstance(shmem_failure_type, type):

@@ -56,6 +56,8 @@ class DoubleReadResult:
     pass2_autocommit: bool
     pass_interval_seconds: float
     guarantee: str = GUARANTEE_LABEL
+    # Empresas da segunda passada excluídas por divergência/ausência (modo por empresa).
+    excluded_companies: tuple[int, ...] = ()
 
 
 def _raise_inconclusive(
@@ -204,6 +206,34 @@ def canonical_business_sha256(
     return hashlib.sha256(encoded).hexdigest()
 
 
+def company_business_hashes(snapshot: dict, *, allow_v3: bool | None = None) -> dict[int, str]:
+    """SHA-256 canônico do conteúdo de negócio de cada empresa do snapshot."""
+    payload = canonical_business_payload(snapshot, allow_v3=allow_v3)
+    result = {}
+    for company in payload["companies"]:
+        code = company["codi_emp"]
+        part = {
+            key: [row for row in payload[key] if row["codi_emp"] == code]
+            for key in ("companies", "employees", "vacations", "certificates")
+        }
+        if "fonte_aso" in payload:
+            part["fonte_aso"] = payload["fonte_aso"]
+        encoded = json.dumps(part, ensure_ascii=False, allow_nan=False, sort_keys=True,
+                             separators=(",", ":")).encode("utf-8")
+        result[code] = hashlib.sha256(encoded).hexdigest()
+    return result
+
+
+def restrict_snapshot_to_companies(snapshot: dict, keep) -> dict:
+    """Cópia do snapshot restrita às empresas indicadas (mantém identificador e data)."""
+    keep = frozenset(keep)
+    return {
+        key: ([row for row in value if row["codi_emp"] in keep]
+              if key in ("companies", "employees", "vacations", "certificates") else value)
+        for key, value in snapshot.items()
+    }
+
+
 def run_double_read_passes(
     pass_runner: Callable[[int], tuple[dict, ConnectionObservation]],
     *,
@@ -212,8 +242,14 @@ def run_double_read_passes(
     allow_v3: bool = False,
     return_metadata: bool = False,
     context_managed: bool = False,
+    per_company: bool = False,
 ) -> dict | DoubleReadResult:
     """Executa duas passadas independentes, sem retry automático.
+
+    Com per_company=True, a consistência é exigida empresa a empresa: somente as
+    empresas presentes e idênticas nas duas passadas são publicadas; divergentes
+    ou ausentes em uma das passadas são excluídas e a rodada só é inconclusiva se
+    nenhuma empresa for consistente.
 
     Descarta o payload da primeira passada após calcular seu SHA-256 para
     limitar o pico de memória e publica exclusivamente o conteúdo validado da
@@ -225,6 +261,7 @@ def run_double_read_passes(
     try:
         snapshot_1, obs_1 = pass_runner(1)
         hash_1 = canonical_business_sha256(snapshot_1, allow_v3=allow_v3)
+        company_hashes_1 = company_business_hashes(snapshot_1, allow_v3=allow_v3) if per_company else None
     except DoubleReadInconclusiveError:
         raise
     except Exception:  # noqa: BLE001 - erro ODBC pode conter credenciais
@@ -242,6 +279,7 @@ def run_double_read_passes(
     try:
         snapshot_2, obs_2 = pass_runner(2)
         hash_2 = canonical_business_sha256(snapshot_2, allow_v3=allow_v3)
+        company_hashes_2 = company_business_hashes(snapshot_2, allow_v3=allow_v3) if per_company else None
     except DoubleReadInconclusiveError:
         raise
     except Exception:  # noqa: BLE001 - erro ODBC pode conter credenciais
@@ -250,7 +288,21 @@ def run_double_read_passes(
             "Estabilidade observada por dupla leitura falhou na segunda passada.",
         )
 
-    if not hmac.compare_digest(hash_1, hash_2):
+    excluded: tuple[int, ...] = ()
+    if per_company:
+        consistent = {
+            code for code, digest in company_hashes_2.items()
+            if code in company_hashes_1 and hmac.compare_digest(company_hashes_1[code], digest)
+        }
+        if not consistent:
+            _raise_inconclusive(
+                "divergencia_dupla_leitura",
+                "Nenhuma empresa consistente entre as duas passadas independentes; resultado INCONCLUSIVO.",
+            )
+        excluded = tuple(sorted(set(company_hashes_2) - consistent))
+        snapshot_2 = restrict_snapshot_to_companies(snapshot_2, consistent)
+        canonical_business_sha256(snapshot_2, allow_v3=allow_v3)
+    elif not hmac.compare_digest(hash_1, hash_2):
         _raise_inconclusive(
             "divergencia_dupla_leitura",
             "Divergência de conteúdo detectada entre as duas passadas independentes; resultado INCONCLUSIVO.",
@@ -265,6 +317,7 @@ def run_double_read_passes(
             pass1_autocommit=obs_1.autocommit,
             pass2_autocommit=obs_2.autocommit,
             pass_interval_seconds=interval,
+            excluded_companies=excluded,
         )
     return snapshot_2
 
