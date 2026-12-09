@@ -1,15 +1,14 @@
-"""Smoke test operacional A1 via deploy/i25/compose.json com dados exclusivamente sintéticos.
+"""Smoke test operacional A1 via Compose com dados exclusivamente sintéticos.
 
-Valida compatibilidade da imagem com deploy/i25/compose.json, identidades A1 (10001/10002/10003),
-https-receiver, importer (network_mode=none), web (persistent mode, login, escopo e 2 PDFs)
-e entrypoints de manutenção, sem expor portas e sem depender de imagens externas.
+Valida compatibilidade da imagem com deploy/i25/compose.json e deploy/staging/compose.easypanel.yml,
+identidades A1 (10001/10002/10003), https-receiver, importer (network_mode=none),
+web (persistent mode, login, escopo e 2 PDFs) e entrypoints de manutenção,
+sem expor portas e sem depender de imagens externas.
 """
 
 from __future__ import annotations
 
 import argparse
-from datetime import UTC, datetime, timedelta
-import json
 from pathlib import Path
 import secrets
 import shutil
@@ -20,31 +19,32 @@ import time
 from uuid import uuid4
 
 try:
-    from cryptography import x509
-    from cryptography.hazmat.primitives import hashes, serialization
-    from cryptography.hazmat.primitives.asymmetric import rsa
-    from cryptography.x509.oid import NameOID
-except ModuleNotFoundError:  # pragma: no cover - fallback para openssl CLI
-    x509 = None
+    from scripts.devops.a1_common import (
+        APP_INIT_SCRIPT,
+        AUX_INIT_SCRIPT,
+        COMPONENTS,
+        PRE_DEPLOY_VERIFY_SCRIPT,
+        RECEIVER_INIT_SCRIPT,
+        create_tls,
+        run_cmd,
+    )
+except ModuleNotFoundError:  # pragma: no cover
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from a1_common import (
+        APP_INIT_SCRIPT,
+        AUX_INIT_SCRIPT,
+        COMPONENTS,
+        PRE_DEPLOY_VERIFY_SCRIPT,
+        RECEIVER_INIT_SCRIPT,
+        create_tls,
+        run_cmd,
+    )
 
 ROOT = Path(__file__).resolve().parents[2]
 COMPOSE_FILE = ROOT / "deploy" / "i25" / "compose.json"
-COMPONENTS = (
-    "receiver",
-    "inbox",
-    "ingestion",
-    "receipts",
-    "machine",
-    "panel",
-    "identity",
-    "backups",
-    "identity-backups",
-    "custody",
-)
 
 TLS_PROXY_SCRIPT = """
 import http.client, http.server, ssl
-from urllib.parse import urlsplit
 
 class Handler(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
@@ -89,85 +89,6 @@ server.socket = ctx.wrap_socket(server.socket, server_side=True)
 server.serve_forever()
 """
 
-RECEIVER_INIT_SCRIPT = """
-import json, os, subprocess, sys
-from pathlib import Path
-
-for path, uid, gid, mode in [
-    ("/inbox", 10002, 10003, 0o3770),
-    ("/ingestion", 10003, 10003, 0o700),
-    ("/receipts", 10002, 10003, 0o2750),
-    ("/machine", 10003, 10003, 0o700),
-]:
-    os.chown(path, uid, gid)
-    os.chmod(path, mode)
-
-secret = Path("/machine/machine.json")
-secret.write_text(json.dumps({
-    "sender": "synthetic",
-    "key_id": "smoke-key",
-    "secret_hex": os.environ["IBD_SMOKE_MACHINE_HEX"],
-    "companies": [1, 2],
-}))
-os.chown(secret, 10003, 10003)
-os.chmod(secret, 0o600)
-
-def drop():
-    os.setgroups([])
-    os.setgid(10003)
-    os.setuid(10003)
-
-subprocess.run(
-    [sys.executable, "-c",
-     "from integracao_bd_dominio.ingestion_state import IngestionState; "
-     "s=IngestionState.initialize('/ingestion/state.sqlite3'); s.migrate_publication()"],
-    preexec_fn=drop,
-    check=True,
-)
-"""
-
-APP_INIT_SCRIPT = """
-import os, subprocess, sys
-from pathlib import Path
-
-for name, uid, gid, mode in [
-    ("/receiver", 10002, 10002, 0o700),
-    ("/panel", 10002, 10001, 0o750),
-    ("/identity", 10001, 10001, 0o700),
-]:
-    os.chown(name, uid, gid)
-    os.chmod(name, mode)
-
-control = Path("/receiver/control")
-control.mkdir(exist_ok=True)
-os.chown(control, 10002, 10002)
-os.chmod(control, 0o700)
-
-inbox = Path("/receiver/inbox")
-inbox.mkdir(exist_ok=True)
-os.chown(inbox, 10002, 10003)
-os.chmod(inbox, 0o3770)
-
-def run_as(uid, gid, groups, code):
-    def drop():
-        os.setgroups(groups)
-        os.setgid(gid)
-        os.setuid(uid)
-    subprocess.run([sys.executable, "-c", code], preexec_fn=drop, check=True, env=os.environ)
-
-run_as(10002, 10002, [10001, 10003],
-       "from integracao_bd_dominio.incidents import initialize_history; initialize_history('/receiver/control')")
-run_as(10001, 10001, [], '''
-import os
-from integracao_bd_dominio.identity_store import IdentityStore
-s = IdentityStore.initialize('/identity/identity.sqlite3')
-u = s.bootstrap_admin('synthetic', os.environ['IBD_SMOKE_WEB_PASS'])
-s.change_permission(u.id, u.id, module='vacations', grant=True)
-s.change_permission(u.id, u.id, module='asos', grant=True)
-s.change_permission(u.id, u.id, company=1, grant=True)
-''')
-"""
-
 HTTPS_SEND_SCRIPT = """
 from datetime import UTC, datetime
 import os
@@ -202,7 +123,7 @@ result = https_client.send(
     url="https://ibd-smoke-proxy:8443/ingest",
     sender_id="synthetic",
     key_id="smoke-key",
-    secret=bytes.fromhex(os.environ["IBD_SMOKE_MACHINE_HEX"]),
+    secret=bytes.fromhex(os.environ["IBD_A1_MACHINE_HEX"]),
     allow_v3=True,
     cafile="/tls/cert.pem",
 )
@@ -238,7 +159,7 @@ def request(method, path, data=None):
 status, body = request("GET", "/login")
 assert status == 200, f"login page status={status}"
 token = re.search(r'name="csrf" value="([^"]+)"', body.decode()).group(1)
-status, _ = request("POST", "/login", {"user": "synthetic", "password": os.environ["IBD_SMOKE_WEB_PASS"], "csrf": token})
+status, _ = request("POST", "/login", {"user": "synthetic", "password": os.environ["IBD_A1_WEB_PASS"], "csrf": token})
 assert status == 303, f"login post status={status}"
 
 status, body = request("GET", "/?company=1")
@@ -255,62 +176,6 @@ for kind in ("vacations", "asos"):
 
 print("WEB_PERSISTENT_A1_SMOKE=PASS")
 """
-
-
-def run_cmd(docker: str, args: list[str], *, label: str, capture: bool = False) -> str:
-    result = subprocess.run(
-        [docker, *args],
-        cwd=ROOT,
-        text=True,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-    )
-    output = result.stdout or ""
-    if output.strip() and not capture:
-        print(output.rstrip(), flush=True)
-    if result.returncode:
-        raise RuntimeError(f"{label} failed (exit {result.returncode}): {output.strip()}")
-    return output
-
-
-def create_tls(directory: Path) -> None:
-    if x509 is not None:
-        key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
-        name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "ibd-smoke-proxy")])
-        now = datetime.now(UTC)
-        cert = (
-            x509.CertificateBuilder()
-            .subject_name(name)
-            .issuer_name(name)
-            .public_key(key.public_key())
-            .serial_number(x509.random_serial_number())
-            .not_valid_before(now - timedelta(minutes=1))
-            .not_valid_after(now + timedelta(days=1))
-            .add_extension(x509.SubjectAlternativeName([x509.DNSName("ibd-smoke-proxy")]), critical=False)
-            .sign(key, hashes.SHA256())
-        )
-        (directory / "key.pem").write_bytes(
-            key.private_bytes(
-                serialization.Encoding.PEM,
-                serialization.PrivateFormat.PKCS8,
-                serialization.NoEncryption(),
-            )
-        )
-        (directory / "cert.pem").write_bytes(cert.public_bytes(serialization.Encoding.PEM))
-    else:
-        subprocess.run(
-            [
-                "openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes",
-                "-keyout", str(directory / "key.pem"),
-                "-out", str(directory / "cert.pem"),
-                "-days", "1", "-subj", "/CN=ibd-smoke-proxy",
-                "-addext", "subjectAltName=DNS:ibd-smoke-proxy",
-            ],
-            check=True,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
-    (directory / "proxy.py").write_text(TLS_PROXY_SCRIPT, encoding="utf-8")
 
 
 def wait_healthy(docker: str, container_id: str, label: str, timeout_s: int = 60) -> None:
@@ -367,6 +232,7 @@ def main() -> int:
         tls_dir = temp / "tls"
         tls_dir.mkdir()
         create_tls(tls_dir)
+        (tls_dir / "proxy.py").write_text(TLS_PROXY_SCRIPT, encoding="utf-8")
 
         session_file = temp / "session_secret"
         session_file.write_text(session_secret_val, encoding="ascii")
@@ -404,7 +270,6 @@ def main() -> int:
             str(compose_file),
         ]
         if "/etc/ibd-staging/session_secret" in compose_text:
-            # Validar antes que compose config funciona sem --env-file e sem variáveis externas
             run_cmd(
                 docker,
                 ["compose", "-f", str(compose_file), "--profile", "importer", "--profile", "maintenance", "config", "--quiet"],
@@ -443,7 +308,7 @@ def main() -> int:
                 docker,
                 [
                     "run", "--rm", "--pull=never", "--network", "none", "--user", "0:0",
-                    "-e", f"IBD_SMOKE_MACHINE_HEX={machine_hex}",
+                    "-e", f"IBD_A1_MACHINE_HEX={machine_hex}",
                     "-v", f"{volumes['inbox']}:/inbox",
                     "-v", f"{volumes['ingestion']}:/ingestion",
                     "-v", f"{volumes['receipts']}:/receipts",
@@ -456,7 +321,7 @@ def main() -> int:
                 docker,
                 [
                     "run", "--rm", "--pull=never", "--network", "none", "--user", "0:0",
-                    "-e", f"IBD_SMOKE_WEB_PASS={web_pass}",
+                    "-e", f"IBD_A1_WEB_PASS={web_pass}",
                     "-v", f"{volumes['receiver']}:/receiver",
                     "-v", f"{volumes['panel']}:/panel",
                     "-v", f"{volumes['identity']}:/identity",
@@ -469,9 +334,27 @@ def main() -> int:
                 [
                     "run", "--rm", "--pull=never", "--network", "none", "--user", "0:0",
                     "-v", f"{volumes['custody']}:/custody",
-                    args.image, "python", "-c", "import os; os.chown('/custody', 10002, 10002); os.chmod('/custody', 0o700)",
+                    "-v", f"{volumes['backups']}:/backups",
+                    "-v", f"{volumes['identity-backups']}:/identity-backups",
+                    args.image, "python", "-c", AUX_INIT_SCRIPT,
                 ],
-                label="init custody permissions",
+                label="init custody and backup permissions",
+            )
+            run_cmd(
+                docker,
+                [
+                    "run", "--rm", "--pull=never", "--network", "none", "--user", "0:0",
+                    "-v", f"{volumes['inbox']}:/inbox:ro",
+                    "-v", f"{volumes['ingestion']}:/ingestion:ro",
+                    "-v", f"{volumes['receipts']}:/receipts:ro",
+                    "-v", f"{volumes['machine']}:/machine:ro",
+                    "-v", f"{volumes['receiver']}:/receiver:ro",
+                    "-v", f"{volumes['panel']}:/panel:ro",
+                    "-v", f"{volumes['identity']}:/identity:ro",
+                    "-v", f"{volumes['custody']}:/custody:ro",
+                    args.image, "python", "-c", PRE_DEPLOY_VERIFY_SCRIPT,
+                ],
+                label="verify A1 permissions and SQLite state",
             )
 
             run_cmd(docker, [*compose_base, "up", "-d", "https-receiver"], label="start https-receiver")
@@ -495,7 +378,7 @@ def main() -> int:
                 docker,
                 [
                     "run", "--rm", "--pull=never", "--network", network,
-                    "-e", f"IBD_SMOKE_MACHINE_HEX={machine_hex}",
+                    "-e", f"IBD_A1_MACHINE_HEX={machine_hex}",
                     "--mount", f"type=bind,source={tls_dir.resolve()},target=/tls,readonly",
                     args.image, "python", "-c", HTTPS_SEND_SCRIPT,
                 ],
@@ -514,7 +397,7 @@ def main() -> int:
                 docker,
                 [
                     "run", "--rm", "--pull=never", "--network", f"container:{web_id}",
-                    "-e", f"IBD_SMOKE_WEB_PASS={web_pass}",
+                    "-e", f"IBD_A1_WEB_PASS={web_pass}",
                     args.image, "python", "-c", WEB_VALIDATE_SCRIPT,
                 ],
                 label="validate web login, scope and PDFs",

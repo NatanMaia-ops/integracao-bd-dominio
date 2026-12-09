@@ -1,8 +1,14 @@
 """Testes estáticos de isolamento, limites e compatibilidade de staging (DEVOPS-04)."""
 
+import ipaddress
 import json
 from pathlib import Path
 import re
+
+from cryptography import x509
+import pytest
+
+from scripts.devops import a1_common, init_staging_a1
 
 ROOT = Path(__file__).resolve().parents[1]
 COMPOSE_BASE = ROOT / "deploy" / "i25" / "compose.json"
@@ -109,3 +115,35 @@ def test_easypanel_compose_consolidates_a1_controls_isolation_and_digest():
     # All declared staging volumes must default to ibd-staging-* and not reuse production
     for vol_name in base["volumes"]:
         assert re.search(rf"  {re.escape(vol_name)}:\n    name: \$\{{[A-Z0-9_]+:-ibd-staging-{re.escape(vol_name)}\}}", ep_text)
+
+
+def test_create_tls_includes_dns_and_loopback_ip_in_san(tmp_path: Path):
+    a1_common.create_tls(tmp_path)
+    cert = x509.load_pem_x509_certificate((tmp_path / "cert.pem").read_bytes())
+    san = cert.extensions.get_extension_for_class(x509.SubjectAlternativeName).value
+    dns_names = set(san.get_values_for_type(x509.DNSName))
+    ips = set(san.get_values_for_type(x509.IPAddress))
+    assert {"ibd-smoke-proxy", "https-receiver", "localhost"} <= dns_names
+    assert ipaddress.IPv4Address("127.0.0.1") in ips
+
+
+def test_init_staging_volume_labels_and_idempotent_guards():
+    args = init_staging_a1.build_volume_create_args(
+        "ibd-staging-panel",
+        compose_project="sped-c170-fixer_ibd-staging",
+        compose_volume_key="panel",
+    )
+    assert "com.docker.compose.project=sped-c170-fixer_ibd-staging" in args
+    assert "com.docker.compose.volume=panel" in args
+    assert args[-1] == "ibd-staging-panel"
+
+    assert "MACHINE_CREDENTIAL=preserved" in a1_common.RECEIVER_INIT_SCRIPT
+    assert "INGESTION_DB=preserved" in a1_common.RECEIVER_INIT_SCRIPT
+    assert "INCIDENTS_HISTORY=preserved" in a1_common.APP_INIT_SCRIPT
+    assert "PANEL_DB=preserved" in a1_common.APP_INIT_SCRIPT
+    assert "IDENTITY_DB=preserved" in a1_common.APP_INIT_SCRIPT
+    assert "CREATE TABLE IF NOT EXISTS snapshot_meta" in a1_common.APP_INIT_SCRIPT
+    assert "A1_STATE_VERIFICATION=PASS" in a1_common.PRE_DEPLOY_VERIFY_SCRIPT
+
+    with pytest.raises(RuntimeError, match="ibd-staging-"):
+        init_staging_a1.main(["--volume-prefix", "prod-"])
