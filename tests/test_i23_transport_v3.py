@@ -53,6 +53,7 @@ def receiver(tmp_path, monkeypatch):
             resolved_inbox = os.path.abspath(os.fspath(inbox))
             real_path_stat = Path.stat
             real_path_lstat = Path.lstat
+            real_os_stat = os.stat
             real_os_lstat = os.lstat
             real_os_fstat = os.fstat
 
@@ -85,6 +86,13 @@ def receiver(tmp_path, monkeypatch):
                 Path,
                 "lstat",
                 lambda self, *a, **kw: _wrap_stat(self, real_path_lstat(self, *a, **kw)),
+            )
+            monkeypatch.setattr(
+                os,
+                "stat",
+                lambda p, *a, **kw: _OwnedStat(real_os_stat(p, *a, **kw), sender_uid, shared_gid)
+                if kw.get("dir_fd") is not None
+                else _wrap_stat(p, real_os_stat(p, *a, **kw)),
             )
             monkeypatch.setattr(
                 os,
