@@ -478,5 +478,11 @@ Executadas em ciclo único autorizado (`D216-07`), exclusivamente em estação l
 
 **Status após F1:** entregas locais `F1-A`–`F1-D` concluídas; `F1-E` suspensa aguardando `BLQ-01`; **`BLQ-01`–`BLQ-09` permanecem abertos** e **NO-GO operacional da arquitetura A1 mantido** (nenhuma alteração em VPS, `RA-SERVIDOR`, SQL Anywhere real ou repositório remoto).
 
+## DEVOPS-01 a DEVOPS-05 — simplificação da arquitetura DevOps (09/12/2026)
+
+Por decisão de projeto registrada em [DECISOES.md](DECISOES.md) (`DEVOPS-SIMP`), `DEVOPS-01` a `DEVOPS-04` (incluindo `DEVOPS-04B` e staging no Easypanel `sped-c170-fixer / ibd-staging` em `integration/devops-baseline`) são consideradas suficientes para o estágio atual do projeto. Permanecem ativos GitHub, CI, GHCR (pacote privado com publicação por digest OCI) e staging no Easypanel; a implantação passa a seguir modelo **manual supervisionado por digest**, com homologação prévia, backup e procedimento de rollback manual.
+
+`DEVOPS-05` (CD e rollback automatizado, cujos commits e componentes já desenvolvidos até `00c2607` ficam preservados em `integration/devops-baseline` com `STAGING_CD_ENABLED` desabilitado), `DEVOPS-06` e `DEVOPS-07` ficam **suspensas por tempo indeterminado**. Produção e `main` permanecem inalteradas. **Próxima prioridade:** desenvolvimento multiempresa.
+
 
 
