@@ -1,0 +1,12 @@
+title = "Integracao BD Dominio - Gitleaks"
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Excecoes especificas e justificadas apenas para fixtures sinteticas de teste e laboratorio"
+paths = [
+  '''^tests/test_odbc_policy\.py$''',
+  '''^tests/tls_ephemeral_fixture\.py$''',
+  '''^scripts/homologacao/i2634_c2_mtls\.py$''',
+]

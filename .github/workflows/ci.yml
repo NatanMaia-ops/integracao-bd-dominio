@@ -1,0 +1,115 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - integration/devops-baseline
+      - main
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install Linux runtime prerequisites
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends fonts-dejavu-core libodbc2
+
+      - name: Set up uv and Python 3.12
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.12.16"
+          python-version: "3.12.14"
+          enable-cache: true
+          cache-dependency-glob: "uv.lock"
+
+      - name: Validate uv lockfile
+        run: uv lock --check
+
+      - name: Install locked dependencies
+        run: uv sync --locked
+
+      - name: Run offline test suite (tests/)
+        run: uv run --no-sync pytest tests/ -q --tb=short --junitxml=junit-tests-${{ matrix.os }}.xml
+
+      - name: Run offline ephemeral-worker tests
+        run: >
+          uv run --no-sync pytest experiments/ephemeral-worker/
+          --ignore=experiments/ephemeral-worker/test_consumer_container.py
+          --ignore=experiments/ephemeral-worker/test_image_runtime.py
+          --ignore=experiments/ephemeral-worker/test_output_handoff.py
+          -q --tb=short --junitxml=junit-ephemeral-${{ matrix.os }}.xml
+
+      - name: Upload JUnit XML reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: junit-reports-${{ matrix.os }}
+          path: junit-*.xml
+          retention-days: 7
+
+  lint:
+    name: Lint (Ruff - informativo)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    continue-on-error: true
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up uv and Python 3.12
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.12.16"
+          python-version: "3.12.14"
+          enable-cache: true
+          cache-dependency-glob: "uv.lock"
+
+      - name: Install locked dependencies
+        run: uv sync --locked --no-install-project
+
+      - name: Run Ruff (informative)
+        run: |
+          uv run --no-sync ruff check --isolated --statistics src/ tests/ scripts/
+          uv run --no-sync ruff check --isolated --output-format=github src/ tests/ scripts/
+
+  secrets:
+    name: Secret Scan (Gitleaks)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout repository with history
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Run Gitleaks
+        uses: gitleaks/gitleaks-action@e0c47f4f8be36e29cdc102c57e68cb5cbf0e8d1e # v3.0.0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITLEAKS_CONFIG: .gitleaks.toml
+          GITLEAKS_ENABLE_SUMMARY: "false"
