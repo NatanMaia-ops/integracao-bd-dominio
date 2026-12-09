@@ -97,7 +97,7 @@ Ao concluir ME-02 a ME-04, apresentar um único relatório consolidado: requisit
 | ME-02 | Implementada localmente; testes sintéticos aprovados; não homologada |
 | ME-03 | Implementada localmente (escopo já era aplicado por `AuthorizedSource`; verificado por testes); não homologada |
 | ME-04 | Implementada localmente (recência por empresa, identificação da empresa); não homologada |
-| ME-05 | Homologação integrada **local** sintética executada em 09/12/2026 (ver abaixo); não equivale a homologação na VPS |
+| ME-05 | **Concluída** em 09/12/2026: homologação local sintética e homologação operacional sintética no staging (VPS) pelo operador; ver "Conclusão operacional da ME-05" |
 | ME-06 | Pendente; autorização operacional separada |
 
 ### Resumo de progresso (ME-02 a ME-04)
@@ -132,8 +132,67 @@ Ao concluir ME-02 a ME-04, apresentar um único relatório consolidado: requisit
 **Impedimentos e limitações restantes (ME-05):**
 1. O produtor Windows (`sync_operacional_windows.py --empresas`, supervisor, DPAPI, ODBC, SQL Anywhere) não foi exercido de ponta a ponta; só por mocks e fixtures SQLite. A emissão ao receiver foi simulada por um cliente HTTPS sintético com o mesmo `https_client`.
 2. A recência "desatualizado" por empresa não pôde ser observada na cadeia integrada (exigiria 48 h); está coberta em `tests/test_me03_me04_web.py`.
-3. Falta imagem com digest de registro e implantação manual no staging (exige autorização específica e CI/GHCR).
+3. Implantação manual no staging ainda não executada (exige autorização específica); o artefato candidato consta abaixo.
 4. A homologação local não equivale à da VPS. Para a ME-06 permanecem os pré-requisitos da seção 7.
+
+### Candidato à homologação (SHA e digest publicados, 09/12/2026)
+
+- **SHA:** `a4db20d65b210f4baf0b0729812eedd08d563019` (branch `feature/multiempresa`, enviada ao remoto; a única adequação de workflow foi incluir a branch nos gatilhos de push de `ci.yml` e `build-ghcr.yml`; CD continua desabilitado).
+- **Digest imutável (GHCR):** `ghcr.io/natanmaia-ops/integracao-bd-dominio@sha256:fd2c4a1a1f55a2e2942da4eb926c4f1e9829ff4701e427c89771129debb0c70c` (tag `sha-a4db20d6…`; SBOM e provenance gerados; `linux/amd64`).
+- **CI (run 48330246010): sucesso.** Ubuntu: 3036 aprovados, 251 ignorados (+ 82 aprovados, 14 ignorados, 1 xfail nos testes efêmeros). Windows: 3167 aprovados, 120 ignorados (+ 77 aprovados, 20 ignorados). Gitleaks: passou. Ruff (informativo): falhou com 625 apontamentos; não comparado com o baseline.
+- **Build GHCR (run 48330246169): sucesso.** Smoke A1 na imagem local, gate de CI do mesmo SHA e verificação do digest publicado (`PUBLISHED_ARTIFACT_HOMOLOGATION=PASS`).
+- **Smoke multiempresa contra o artefato baixado por digest** (`docker pull` autenticado; `scripts/devops/smoke_me05_multicompany.py --image <digest>`): `ME05_INTEGRATED_SMOKE=PASS (20/20)`, mesmos cenários e resultado da imagem local. Imagem executada: `sha256:fd2c4a1a…0c70c`, `linux/amd64`.
+- **Não executado:** implantação no staging ou em produção; produtor Windows contra SQL Anywhere real.
+
+### Ensaio local de rollback (imagem baseline x painel multiempresa, 09/12/2026)
+
+Imagem anterior: `ghcr.io/natanmaia-ops/integracao-bd-dominio@sha256:d5e40da7b8e0435356db7a61cfd1e8ad1bf4f101cc6ee673a02695313af71636` (baixada por digest; confirmado que não contém `import_company_snapshot`). Candidata: `…@sha256:fd2c4a1a…0c70c`. Volumes Docker descartáveis, dados sintéticos, 9/9 verificações aprovadas. Ensaio no nível das funções do código dentro das imagens (`load_snapshot`, `StoredSource`, `import_snapshot`, `import_company_snapshot`) sobre o mesmo arquivo SQLite; não passou pelo web, importer containerizado nem receiver da imagem antiga.
+
+| Verificação | Resultado |
+|---|---|
+| Painel legado criado pela imagem antiga, depois backup, depois upgrade pela candidata em modo multiempresa (parcial + recuperação) | Painel com 3 empresas e `company_state` das 3 |
+| **Leitura pela imagem antiga** do painel multiempresa | **Compatível**: mesmas empresas, funcionários, férias e ASOs; `quick_check` ok; `update_state` "Atualizado". A tabela `company_state` é ignorada |
+| **Importação legada** (imagem antiga) sobre o painel multiempresa | Executa sem erro |
+| Perda de dados das demais empresas | **Confirmada**: a importação legada substitui todo o painel; um snapshot só da empresa 1 removeu as empresas 2 e 3 |
+| Efeito colateral na candidata | `company_state` das empresas removidas permanece (órfão): reimportar um snapshot mais antigo que esse estado é rejeitado (`stale_snapshot`); um snapshot mais novo repovoa normalmente |
+| **Restauração do backup anterior à atualização** | Imagem antiga lê o estado legado íntegro; a candidata volta a operar sobre o backup restaurado e refaz a migração aditiva |
+| Restauração de um backup multiempresa | Candidata lê sem perda |
+
+**Conclusão e regra de rollback.** A imagem antiga lê o painel multiempresa, mas **não é plenamente compatível**: sua importação legada apaga as empresas não incluídas no snapshot e deixa estado órfão. Portanto:
+1. O backup dos volumes feito antes da atualização é **procedimento obrigatório de rollback**; não basta trocar o digest.
+2. Em rollback para a imagem anterior, o importer antigo **não pode rodar** sobre um painel que já recebeu dados multiempresa; restaurar o backup (ou, se a imagem antiga permanecer só leitura, manter o importer parado) antes de reabilitar a importação.
+3. Dados recebidos depois do backup são perdidos no painel e precisam ser republicados pelo produtor.
+4. Nenhum mecanismo de rollback foi criado e o código não foi alterado para compatibilidade retroativa.
+
+### Conclusão operacional da ME-05 (staging, 09/12/2026)
+
+Executada pelo operador na VPS de **staging**, com dados exclusivamente sintéticos (empresas 1 Empresa Alfa, 2 Empresa Beta, 3 Empresa Gama; empresa 6 fora do escopo sintético; usuários `staging-admin` 1,2,3, `staging-alfa` 1, `staging-beta-gama` 2,3, `staging-noscope` nenhuma). Evidências **informadas pelo operador**; este agente não acessou a VPS.
+
+**Candidata:** SHA `a4db20d65b210f4baf0b0729812eedd08d563019`; imagem `ghcr.io/natanmaia-ops/integracao-bd-dominio@sha256:fd2c4a1a1f55a2e2942da4eb926c4f1e9829ff4701e427c89771129debb0c70c`; baseline de rollback `…@sha256:d5e40da7b8e0435356db7a61cfd1e8ad1bf4f101cc6ee673a02695313af71636`.
+
+| Verificação | Resultado |
+|---|---|
+| Cenários S1–S9 | 9/9 PASS |
+| D.6 — perfis de usuário | quatro perfis aprovados |
+| PDFs autorizados | 12 com conteúdo correto (texto extraído com Poppler 24.02.0) |
+| PDFs fora do escopo | 12 solicitações sem dados ou nomes de empresas não autorizadas |
+| D.7 | `D7_FINAL_VALIDATION=PASS`; `A1_STATE_VERIFICATION=PASS`; `STAGING_A1_VERIFY=PASS` |
+| Ambiente | proxy TLS temporário removido; web e receiver saudáveis; rede interna validada; produção saudável na verificação D.7 |
+| Backups | `20261209T153923Z-pre-upgrade` e `20261209T154956Z-pre-escopo`, na VPS e na estação (`C:\Projetos\ibd-staging-backups`); `BACKUP_PRE_ESCOPO=PASS`; `OFFSITE_PRE_ESCOPO=PASS (10/10)` |
+
+**Persistência no Easypanel (correção do commit `4d3dc24`).** As variáveis de interpolação usadas na homologação não estavam presentes na interface do Easypanel (possivelmente nunca salvas); **não classificado como defeito comprovado do Easypanel**. O commit `4d3dc248127fe00137fcb909f3e867c8ae33f147` passou a fixar em `deploy/staging/compose.easypanel.yml` a imagem candidata como padrão e `IBD_IMPORT_COMPANIES: "1,2,3"`. Deploy feito pelo repositório, sem exportação manual: `SOURCE_COMMIT=PASS`, `PERSISTENT_IMAGE=PASS`, `PERSISTENT_SCOPE=PASS`, `PANEL_PRESERVED=PASS`, `EASYPANEL_PERSISTENCE=PASS`. O repositório é a única fonte de configuração do staging.
+
+**Workflows do commit `4d3dc24`:** CI `48345718412` = success (Gitleaks, testes Windows e Ubuntu: success; job informativo Ruff: failure, não bloqueante e não comparado com o baseline). GHCR `48345718623` = success. Esse build publicou uma imagem nova para o SHA `4d3dc24` **que não foi implantada nem homologada**; o staging continua na imagem `fd2c4a1a…`, cujo código é idêntico (o commit só alterou o Compose). CD segue desabilitado.
+
+**Regra de rollback (reafirmada).** Rollback para a baseline exige, antes de reativar o importer legado, restaurar o backup correspondente (`pre-upgrade`) **e** a configuração anterior do Compose; variáveis não bastam, pois o escopo está fixo no arquivo.
+
+**Limitações remanescentes da ME-05:** a restauração de backup **não foi exercida na VPS** (apenas backup, verificação e cópia externa; o ensaio de restauração foi local); o produtor Windows (DPAPI, ODBC, SQL Anywhere) não foi exercido de ponta a ponta; a defasagem por empresa ("desatualizada") foi observada apenas em testes unitários/web, não na cadeia integrada; produção não foi alterada.
+
+**Encerramento:** critérios da seção 6 atendidos (execução sintética ponta a ponta, matriz de aceite, regressão, build/CI/GHCR, digest registrado, implantação manual autorizada no staging, limitações registradas). ME-05 encerrada, sujeita à aprovação deste registro.
+
+**Pendências para iniciar a ME-06 (ainda sem autorização):**
+- *Bloqueadores (pré-requisitos da seção 7):* (1) lista real de empresas e escopos confirmada pelo responsável/cliente, incluindo a regra para a empresa 6 (escopo de produção com a empresa 6 preservada; ativar `IBD_IMPORT_COMPANIES` muda a semântica de importação de substituição integral para por empresa); (2) imagem e pacote Windows identificados e validados, com o produtor exercido contra SQL Anywhere (fora do escopo desta homologação sintética); (3) janela operacional e autorização expressa; (4) backup externo e restauração verificáveis para o ambiente de produção (no staging a cópia externa passou; a restauração na VPS ainda não foi ensaiada); (5) procedimento de implantação e rollback de produção aprovado (o runbook cobre o staging).
+- *Melhorias opcionais:* ensaiar a restauração do backup no staging; comparar o job Ruff informativo com o baseline; avaliar se o build GHCR deve continuar disparando em `feature/multiempresa`; exibir falha específica por empresa no painel (RF-17, hoje só no log do sincronizador); versionar o runbook e remover o arquivo local `.tgz`; corrigir a referência de hash em `docs/projeto/DECISOES.md` (D216-07).
 
 ## 9. Decisões ainda não fechadas
 
