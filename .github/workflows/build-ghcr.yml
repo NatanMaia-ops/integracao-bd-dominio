@@ -76,14 +76,16 @@ jobs:
           "
 
           # 2. Verify web runtime starts read-only in demo mode and answers /health over forwarded HTTPS
+          SMOKE_PASS=$(openssl rand -hex 16)
+          SMOKE_SECRET=$(openssl rand -hex 32)
           SMOKE_CID=$(docker run -d --network none --read-only \
             --tmpfs /tmp:rw,noexec,nosuid,size=64m \
             --cap-drop ALL --security-opt no-new-privileges \
             -e IBD_WEB_ENV=production \
             -e IBD_WEB_DATA_MODE=demo \
             -e IBD_WEB_USER=smoke_user \
-            -e IBD_WEB_PASSWORD=smoke_pass_synthetic \
-            -e IBD_WEB_SESSION_SECRET=synthetic_session_secret_0123456789 \
+            -e "IBD_WEB_PASSWORD=$SMOKE_PASS" \
+            -e "IBD_WEB_SESSION_SECRET=$SMOKE_SECRET" \
             -e FORWARDED_ALLOW_IPS=127.0.0.1 \
             "$IMAGE" \
             python -m uvicorn integracao_bd_dominio.web:get_app --factory --host 127.0.0.1 --port 8000 --no-access-log --proxy-headers)
