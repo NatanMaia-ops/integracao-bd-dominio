@@ -176,6 +176,7 @@ else:
 import os
 from integracao_bd_dominio.identity_store import IdentityStore
 s = IdentityStore.initialize('/identity/identity.sqlite3')
+os.chmod('/identity/identity.sqlite3', 0o600)
 u = s.bootstrap_admin(os.environ.get('IBD_A1_WEB_USER', 'synthetic'), os.environ['IBD_A1_WEB_PASS'])
 s.change_permission(u.id, u.id, module='vacations', grant=True)
 s.change_permission(u.id, u.id, module='asos', grant=True)
