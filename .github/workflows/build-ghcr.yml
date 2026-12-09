@@ -76,8 +76,8 @@ jobs:
           "
 
           # 2. Verify web runtime starts read-only in demo mode and answers /health over forwarded HTTPS
-          SMOKE_PASS=$(openssl rand -hex 16)
-          SMOKE_SECRET=$(openssl rand -hex 32)
+          SMOKE_PASS=$(python3 -c "import secrets; print(secrets.token_urlsafe(18))")
+          SMOKE_SECRET=$(python3 -c "import secrets; print(secrets.token_urlsafe(32))")
           SMOKE_CID=$(docker run -d --network none --read-only \
             --tmpfs /tmp:rw,noexec,nosuid,size=64m \
             --cap-drop ALL --security-opt no-new-privileges \
