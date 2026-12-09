@@ -8,7 +8,7 @@ import re
 from cryptography import x509
 import pytest
 
-from scripts.devops import a1_common, init_staging_a1
+from scripts.devops import a1_common, init_staging_a1, verify_deployed_staging
 
 ROOT = Path(__file__).resolve().parents[1]
 COMPOSE_BASE = ROOT / "deploy" / "i25" / "compose.json"
@@ -147,3 +147,27 @@ def test_init_staging_volume_labels_and_idempotent_guards():
 
     with pytest.raises(RuntimeError, match="ibd-staging-"):
         init_staging_a1.main(["--volume-prefix", "prod-"])
+
+
+def test_verify_deployed_staging_guards_and_compose_args(monkeypatch):
+    find_args = verify_deployed_staging.build_find_service_args("sped-c170-fixer_ibd-staging", "web")
+    assert "label=com.docker.compose.project=sped-c170-fixer_ibd-staging" in find_args
+    assert "label=com.docker.compose.service=web" in find_args
+
+    imp_args = verify_deployed_staging.build_importer_compose_args(
+        "sped-c170-fixer_ibd-staging",
+        STAGING_EASYPANEL,
+    )
+    assert imp_args[:4] == ["compose", "-p", "sped-c170-fixer_ibd-staging", "-f"]
+    assert imp_args[-4:] == ["run", "--rm", "--no-deps", "importer"]
+
+    assert "IBD_A1_LOCAL_TLS_RELAY" in a1_common.HTTPS_SEND_SCRIPT
+    assert "IBD_A1_WEB_USER" in a1_common.WEB_VALIDATE_SCRIPT
+
+    with pytest.raises(RuntimeError, match="ibd-staging-"):
+        verify_deployed_staging.main(["--network", "easypanel"])
+
+    monkeypatch.delenv("IBD_STAGING_MACHINE_HEX", raising=False)
+    monkeypatch.delenv("IBD_STAGING_WEB_PASS", raising=False)
+    with pytest.raises(RuntimeError, match="IBD_STAGING_MACHINE_HEX"):
+        verify_deployed_staging.main(["--compose-project", "sped-c170-fixer_ibd-staging"])

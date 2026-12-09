@@ -235,6 +235,139 @@ with sqlite3.connect("file:/panel/painel.sqlite3?mode=ro", uri=True) as db:
 print("A1_STATE_VERIFICATION=PASS")
 """
 
+HTTPS_SEND_SCRIPT = """
+from datetime import UTC, datetime
+import http.client
+import http.server
+import os
+import ssl
+import threading
+from uuid import uuid4
+from integracao_bd_dominio import https_client, sftp_payload
+
+relay_srv = None
+target_url = os.environ.get("IBD_A1_HTTPS_URL", "https://ibd-smoke-proxy:8443/ingest")
+if os.environ.get("IBD_A1_LOCAL_TLS_RELAY") == "1":
+    class _RelayHandler(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            length = int(self.headers.get("Content-Length", "0"))
+            body = self.rfile.read(length) if length else b""
+            fwd_headers = {k: v for k, v in self.headers.items() if k.lower() != "host"}
+            conn = http.client.HTTPConnection("https-receiver", 8001, timeout=15)
+            try:
+                conn.request("POST", self.path, body=body, headers=fwd_headers)
+                resp = conn.getresponse()
+                data = resp.read()
+                self.send_response(resp.status)
+                for k, v in resp.getheaders():
+                    if k.lower() not in ("transfer-encoding", "connection"):
+                        self.send_header(k, v)
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+            finally:
+                conn.close()
+
+        def log_message(self, format, *args):
+            pass
+
+    relay_srv = http.server.ThreadingHTTPServer(("127.0.0.1", 8443), _RelayHandler)
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ctx.load_cert_chain("/tls/cert.pem", "/tls/key.pem")
+    relay_srv.socket = ctx.wrap_socket(relay_srv.socket, server_side=True)
+    threading.Thread(target=relay_srv.serve_forever, daemon=True).start()
+    target_url = "https://127.0.0.1:8443/ingest"
+
+try:
+    value = {
+        "snapshot_id": str(uuid4()),
+        "version": 3,
+        "generated_at": datetime.now(UTC).isoformat(),
+        "fonte_aso": "monitoramento_saude",
+        "companies": [
+            {"codi_emp": 1, "nome_emp": "Empresa Sintetica Um"},
+            {"codi_emp": 2, "nome_emp": "Empresa Sintetica Dois"},
+        ],
+        "employees": [
+            {"codi_emp": 1, "i_empregados": 5, "i_filiais": 1, "nome": "Pessoa Sintetica Um", "situacao_funcional": "ativo"},
+            {"codi_emp": 2, "i_empregados": 5, "i_filiais": 1, "nome": "Pessoa Sintetica Dois", "situacao_funcional": "ativo"},
+        ],
+        "vacations": [
+            {"codi_emp": 1, "i_empregados": 5, "i_ferias_aquisitivos": 1, "data_inicio": None, "data_fim": None, "limite_para_gozo": None},
+        ],
+        "certificates": [
+            {"codi_emp": c, "i_empregados": 5, "id_aso_origem": 1, "fonte_aso": "monitoramento_saude",
+             "data": None, "tipo": None, "data_vencimento": None}
+            for c in (1, 2)
+        ],
+    }
+    payload = sftp_payload.from_private_snapshot(value, allow_v3=True)
+    result = https_client.send(
+        payload,
+        url=target_url,
+        sender_id=os.environ.get("IBD_A1_SENDER_ID", "synthetic"),
+        key_id=os.environ.get("IBD_A1_KEY_ID", "smoke-key"),
+        secret=bytes.fromhex(os.environ["IBD_A1_MACHINE_HEX"]),
+        allow_v3=True,
+        cafile="/tls/cert.pem",
+    )
+    assert result == "published", f"unexpected publish result: {result}"
+    print("HTTPS_SUPERVISED_PUBLICATION=PASS")
+finally:
+    if relay_srv is not None:
+        relay_srv.shutdown()
+"""
+
+WEB_VALIDATE_SCRIPT = """
+import http.client, os, re
+from urllib.parse import urlencode
+
+cookie = ""
+def request(method, path, data=None):
+    global cookie
+    headers = {"X-Forwarded-Proto": "https", "Host": "localhost:8000"}
+    if cookie:
+        headers["Cookie"] = cookie
+    if data is not None:
+        data = urlencode(data)
+        headers.update({"Content-Type": "application/x-www-form-urlencoded", "Origin": "https://localhost:8000"})
+    conn = http.client.HTTPConnection("127.0.0.1", 8000, timeout=10)
+    try:
+        conn.request(method, path, body=data, headers=headers)
+        resp = conn.getresponse()
+        body = resp.read()
+        for k, v in resp.getheaders():
+            if k.lower() == "set-cookie":
+                cookie = v.split(";", 1)[0]
+        return resp.status, body
+    finally:
+        conn.close()
+
+status, body = request("GET", "/login")
+assert status == 200, f"login page status={status}"
+token = re.search(r'name="csrf" value="([^"]+)"', body.decode()).group(1)
+status, _ = request("POST", "/login", {
+    "user": os.environ.get("IBD_A1_WEB_USER", "synthetic"),
+    "password": os.environ["IBD_A1_WEB_PASS"],
+    "csrf": token,
+})
+assert status == 303, f"login post status={status}"
+
+status, body = request("GET", "/?company=1")
+page = body.decode()
+assert status == 200 and "\\u00daltima importa\\u00e7\\u00e3o local" in page and "ASOs vencidos" in page
+
+for kind in ("vacations", "asos"):
+    status, html = request("GET", f"/{kind}?company=1")
+    assert status == 200 and "Pessoa Sintetica Um" in html.decode(), f"{kind} html failed"
+    status, pdf = request("GET", f"/{kind}.pdf?company=1")
+    assert status == 200 and pdf.startswith(b"%PDF-"), f"{kind} pdf failed"
+    status, restricted = request("GET", f"/{kind}?company=2")
+    assert status == 200 and "Pessoa Sintetica Dois" not in restricted.decode(), f"{kind} scope isolation failed"
+
+print("WEB_PERSISTENT_A1_SMOKE=PASS")
+"""
+
 
 def run_cmd(docker: str, args: list[str], *, label: str, capture: bool = False) -> str:
     result = subprocess.run(
