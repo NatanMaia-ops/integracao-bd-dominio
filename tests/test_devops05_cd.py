@@ -97,6 +97,14 @@ def test_cd_final_hardening_order_trusted_boundary_and_rollback_scenarios():
     assert "0o022" in ctl and "S_ISDIR" in ctl and "S_ISREG" in ctl
     assert "RepoDigests" in ctl
     assert "--pids-limit 32 --memory 256m" in ctl
+    assert "--user 10003:10003" in ctl
+    assert ctl.count("--user 10001:10001") >= 2
+    assert "--user 0:0" not in ctl
+    assert "INGESTION_DB_COMPATIBILITY=PASS" in ctl
+    assert "IDENTITY_DB_COMPATIBILITY=PASS" in ctl
+    assert "PANEL_DB_COMPATIBILITY=PASS" in ctl
+    assert "STAGING_TARGET_DB_COMPATIBILITY=PASS" in ctl
+    assert 'shutil.copyfile("/identity/identity.sqlite3", "/tmp/identity.sqlite3")' in ctl
 
     # 4. Registro inicial da versão estável homologada no DEVOPS-04
     stable = cd_staging.read_last_stable(LAST_STABLE)

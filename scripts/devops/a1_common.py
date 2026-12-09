@@ -431,3 +431,7 @@ def create_tls(
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
         )
+    # Garantir leitura pelo container não privilegiado (USER 10001:10001) mesmo quando criado por root
+    directory.chmod(0o755)
+    (directory / "cert.pem").chmod(0o644)
+    (directory / "key.pem").chmod(0o644)

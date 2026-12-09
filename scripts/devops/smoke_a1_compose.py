@@ -323,6 +323,64 @@ def main() -> int:
             run_cmd(docker, [*compose_base, "--profile", "maintenance", "run", "--rm", "maintenance", "--help"], label="run maintenance help")
             print("MAINTENANCE_SMOKE=PASS", flush=True)
 
+            # Teste Docker efetivo do gate SQLite por UID:GID com --cap-drop ALL e volumes :ro
+            run_cmd(
+                docker,
+                [
+                    "run", "--rm", "--pull=never", "--network", "none", "--user", "10003:10003",
+                    "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+                    "--pids-limit", "32", "--memory", "256m",
+                    "--tmpfs", "/tmp:rw,noexec,nosuid,nodev,size=16m",
+                    "-v", f"{volumes['ingestion']}:/ingestion:ro",
+                    args.image, "python", "-c",
+                    "import sqlite3; from integracao_bd_dominio.ingestion_state import IngestionState; "
+                    "db=sqlite3.connect('file:/ingestion/state.sqlite3?mode=ro',uri=True); "
+                    "assert db.execute('PRAGMA application_id').fetchone()[0]==1229080649; "
+                    "assert db.execute('PRAGMA user_version').fetchone()[0]==3; "
+                    "assert db.execute('PRAGMA quick_check').fetchone()[0]=='ok'; "
+                    "IngestionState('/ingestion/state.sqlite3').is_published('00000000-0000-4000-8000-000000000000'); "
+                    "print('INGESTION_DB_COMPATIBILITY=PASS')",
+                ],
+                label="verify ingestion DB compatibility as UID 10003",
+            )
+            run_cmd(
+                docker,
+                [
+                    "run", "--rm", "--pull=never", "--network", "none", "--user", "10001:10001",
+                    "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+                    "--pids-limit", "32", "--memory", "256m",
+                    "--tmpfs", "/tmp:rw,noexec,nosuid,nodev,size=16m",
+                    "-v", f"{volumes['identity']}:/identity:ro",
+                    args.image, "python", "-c",
+                    "import shutil, sqlite3; from integracao_bd_dominio.identity_store import IdentityStore; "
+                    "db=sqlite3.connect('file:/identity/identity.sqlite3?mode=ro',uri=True); "
+                    "assert db.execute('PRAGMA application_id').fetchone()[0]==1229079625; "
+                    "assert db.execute('PRAGMA user_version').fetchone()[0]==1; "
+                    "assert db.execute('PRAGMA quick_check').fetchone()[0]=='ok'; "
+                    "shutil.copyfile('/identity/identity.sqlite3','/tmp/identity.sqlite3'); "
+                    "assert IdentityStore('/tmp/identity.sqlite3').get_by_login('synthetic') is not None; "
+                    "print('IDENTITY_DB_COMPATIBILITY=PASS')",
+                ],
+                label="verify identity DB compatibility as UID 10001",
+            )
+            run_cmd(
+                docker,
+                [
+                    "run", "--rm", "--pull=never", "--network", "none", "--user", "10001:10001",
+                    "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+                    "--pids-limit", "32", "--memory", "256m",
+                    "--tmpfs", "/tmp:rw,noexec,nosuid,nodev,size=16m",
+                    "-v", f"{volumes['panel']}:/panel:ro",
+                    args.image, "python", "-c",
+                    "import sqlite3; from integracao_bd_dominio import snapshots; "
+                    "db=sqlite3.connect('file:/panel/painel.sqlite3?mode=ro',uri=True); "
+                    "assert db.execute('PRAGMA quick_check').fetchone()[0]=='ok'; "
+                    "assert snapshots.load_snapshot('/panel/painel.sqlite3', allow_v3=True) is not None; "
+                    "print('PANEL_DB_COMPATIBILITY=PASS')",
+                ],
+                label="verify panel DB compatibility as UID 10001",
+            )
+
         finally:
             if proxy_cid:
                 subprocess.run([docker, "rm", "-f", proxy_cid], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)

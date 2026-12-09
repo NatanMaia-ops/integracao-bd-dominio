@@ -65,28 +65,55 @@ check_db_compatibility_with_image() {
     echo "ERRO: RepoDigests da imagem não corresponde ao artefato aprovado $target_ref" >&2
     exit 1
   fi
-  docker run --rm --pull=never --network none --user 0:0 \
+
+  # 1. Ingestion (UID:GID 10003:10003, dir 0700, db 0600, volume :ro exclusivo)
+  docker run --rm --pull=never --network none --user 10003:10003 \
     --read-only --cap-drop ALL --security-opt no-new-privileges \
     --pids-limit 32 --memory 256m \
     --tmpfs /tmp:rw,noexec,nosuid,nodev,size=16m \
     -v ibd-staging-ingestion:/ingestion:ro \
-    -v ibd-staging-identity:/identity:ro \
-    -v ibd-staging-panel:/panel:ro \
     "$target_ref" python -c '
 import sqlite3
-from integracao_bd_dominio.identity_store import IdentityStore
 from integracao_bd_dominio.ingestion_state import IngestionState
-from integracao_bd_dominio import snapshots
 
 with sqlite3.connect("file:/ingestion/state.sqlite3?mode=ro", uri=True) as db:
     assert db.execute("PRAGMA application_id").fetchone()[0] == 1229080649
     assert db.execute("PRAGMA user_version").fetchone()[0] == 3
     assert db.execute("PRAGMA quick_check").fetchone()[0] == "ok"
 IngestionState("/ingestion/state.sqlite3").is_published("00000000-0000-4000-8000-000000000000")
+print("INGESTION_DB_COMPATIBILITY=PASS")
+'
+
+  # 2. Identity (UID:GID 10001:10001, dir 0700, db 0600, volume :ro exclusivo)
+  # IdentityStore._connect() abre com ?mode=rw; validamos em :ro e exercitamos IdentityStore sobre cópia efêmera em /tmp.
+  docker run --rm --pull=never --network none --user 10001:10001 \
+    --read-only --cap-drop ALL --security-opt no-new-privileges \
+    --pids-limit 32 --memory 256m \
+    --tmpfs /tmp:rw,noexec,nosuid,nodev,size=16m \
+    -v ibd-staging-identity:/identity:ro \
+    "$target_ref" python -c '
+import shutil, sqlite3
+from integracao_bd_dominio.identity_store import IdentityStore
 
 with sqlite3.connect("file:/identity/identity.sqlite3?mode=ro", uri=True) as db:
+    assert db.execute("PRAGMA application_id").fetchone()[0] == 1229079625
+    assert db.execute("PRAGMA user_version").fetchone()[0] == 1
     assert db.execute("PRAGMA quick_check").fetchone()[0] == "ok"
-IdentityStore("/identity/identity.sqlite3").get_user(1)
+shutil.copyfile("/identity/identity.sqlite3", "/tmp/identity.sqlite3")
+store = IdentityStore("/tmp/identity.sqlite3")
+assert store.get_by_login("staging-admin") is not None or store.get_user(1) is None
+print("IDENTITY_DB_COMPATIBILITY=PASS")
+'
+
+  # 3. Panel (UID:GID 10001:10001, dir 0750 10002:10001, db 0640 10002:10001, volume :ro exclusivo)
+  docker run --rm --pull=never --network none --user 10001:10001 \
+    --read-only --cap-drop ALL --security-opt no-new-privileges \
+    --pids-limit 32 --memory 256m \
+    --tmpfs /tmp:rw,noexec,nosuid,nodev,size=16m \
+    -v ibd-staging-panel:/panel:ro \
+    "$target_ref" python -c '
+import sqlite3
+from integracao_bd_dominio import snapshots
 
 with sqlite3.connect("file:/panel/painel.sqlite3?mode=ro", uri=True) as db:
     assert db.execute("PRAGMA quick_check").fetchone()[0] == "ok"
@@ -97,9 +124,11 @@ with sqlite3.connect("file:/panel/painel.sqlite3?mode=ro", uri=True) as db:
     assert {"snapshot_id", "version", "generated_at", "imported_at"} <= cols["snapshot_meta"]
     assert {"kind", "key", "payload"} <= cols["snapshot_rows"]
 snapshots.load_snapshot("/panel/painel.sqlite3", allow_v3=True)
-
-print("STAGING_TARGET_DB_COMPATIBILITY=PASS")
+print("PANEL_DB_COMPATIBILITY=PASS")
 '
+
+  print_consolidated="STAGING_TARGET_DB_COMPATIBILITY=PASS"
+  echo "$print_consolidated"
 }
 
 wait_for_deployed_digest() {
