@@ -99,11 +99,19 @@ def receiver(tmp_path, monkeypatch):
                 "lstat",
                 lambda p, *a, **kw: _wrap_stat(p, real_os_lstat(p, *a, **kw)),
             )
-            monkeypatch.setattr(
-                os,
-                "fstat",
-                lambda fd: _OwnedStat(real_os_fstat(fd), sender_uid, shared_gid),
-            )
+            def _wrap_fstat(fd):
+                res = real_os_fstat(fd)
+                try:
+                    fd_path = os.readlink(f"/proc/self/fd/{fd}")
+                except OSError:
+                    return res
+                if fd_path == resolved_inbox:
+                    return _OwnedStat(res, os.getuid(), shared_gid)
+                if fd_path.startswith(resolved_inbox + os.sep):
+                    return _OwnedStat(res, sender_uid, shared_gid)
+                return res
+
+            monkeypatch.setattr(os, "fstat", _wrap_fstat)
     old_umask = os.umask(0o027) if os.name != "nt" else None
     try:
         yield inbox, tmp_path / "panel.sqlite3"
