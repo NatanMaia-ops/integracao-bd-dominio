@@ -38,7 +38,10 @@ def test_real_new_directory_dacl_and_exclusive_creation(tmp_path):
     finally:
         kernel.LocalFree.argtypes = (ctypes.c_void_p,)
         kernel.LocalFree(sddl)
-    assert text.startswith("D:P") and sid in text
+    principal_ok = f"(A;OICI;FA;;;{sid})" in text or (
+        sid.endswith("-500") and "(A;OICI;FA;;;LA)" in text
+    )
+    assert text.startswith("D:P") and principal_ok
     assert ";;;WD)" not in text and ";;;BU)" not in text and ";;;AU)" not in text
     with pytest.raises(OSError):
         module.create_empty_directory(target, sid)

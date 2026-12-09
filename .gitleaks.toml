@@ -4,9 +4,11 @@ title = "Integracao BD Dominio - Gitleaks"
 useDefault = true
 
 [allowlist]
-description = "Excecoes especificas e justificadas apenas para fixtures sinteticas de teste e laboratorio"
+description = "Excecao especifica apenas para a fixture sintetica FAKE em test_odbc_policy.py"
+condition = "AND"
 paths = [
   '''^tests/test_odbc_policy\.py$''',
-  '''^tests/tls_ephemeral_fixture\.py$''',
-  '''^scripts/homologacao/i2634_c2_mtls\.py$''',
+]
+regexes = [
+  '''-----BEGIN PRIVATE KEY-----\r?\nFAKE\r?\n-----END PRIVATE KEY-----''',
 ]

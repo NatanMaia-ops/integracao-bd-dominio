@@ -391,5 +391,5 @@ def test_explicit_programming_still_has_its_own_group(monkeypatch):
     text = pdf_text(client.get("/vacations.pdf"))
     assert "Programadas" in html and "Programadas" in text
     assert "Programação sintética confirmada" in html
-    assert "Programação" in text and "confirmada" in text
+    assert "Programação" in text.replace("\n", "") and "confirmada" in text
     assert "Parcialmente usufruídas" not in text

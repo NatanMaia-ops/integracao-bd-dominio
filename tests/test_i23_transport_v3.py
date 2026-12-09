@@ -1,16 +1,102 @@
 """Transporte v3 offline, usando o protocolo de tentativas existente."""
 import json
+import os
 from dataclasses import replace
 from datetime import date
+from pathlib import Path
+from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
 
 from integracao_bd_dominio import sync
+from integracao_bd_dominio.incidents import initialize_history
 from integracao_bd_dominio.snapshots import load_snapshot
-from test_attempt_delivery import receiver, FilesystemSftp
+from test_attempt_delivery import FilesystemSftp
 from test_snapshot_v3_contract import v3
 from test_extractor import simulated, offline_sender
+
+
+@pytest.fixture
+def receiver(tmp_path, monkeypatch):
+    inbox = tmp_path / "inbox"
+    control = tmp_path / "control"
+    inbox.mkdir(mode=0o700)
+    control.mkdir(mode=0o700)
+    monkeypatch.setenv("IBD_RECEIVER_STATE_DIR", str(control))
+    initialize_history(control)
+    if os.name != "nt":
+        import grp
+        import pwd
+
+        sender_uid = 10003
+        shared_gid = 10003
+        inbox.chmod(0o3770)
+        monkeypatch.setenv("IBD_INBOX_SENDER_UID", str(sender_uid))
+        monkeypatch.setenv("IBD_INBOX_SHARED_GID", str(shared_gid))
+        if os.geteuid() != 0:
+            real_getpwuid = pwd.getpwuid
+            real_getgrgid = grp.getgrgid
+            real_groups = os.getgroups()
+            monkeypatch.setattr(
+                pwd,
+                "getpwuid",
+                lambda uid: SimpleNamespace(pw_uid=sender_uid) if uid == sender_uid else real_getpwuid(uid),
+            )
+            monkeypatch.setattr(
+                grp,
+                "getgrgid",
+                lambda gid: SimpleNamespace(gr_gid=shared_gid) if gid == shared_gid else real_getgrgid(gid),
+            )
+            monkeypatch.setattr(os, "getgroups", lambda: [*real_groups, shared_gid])
+
+            resolved_inbox = inbox.resolve()
+            real_path_stat = Path.stat
+            real_path_lstat = Path.lstat
+            real_os_lstat = os.lstat
+            real_os_fstat = os.fstat
+
+            class _OwnedStat:
+                def __init__(self, inner, uid, gid):
+                    self._inner = inner
+                    self.st_uid = uid
+                    self.st_gid = gid
+
+                def __getattr__(self, name):
+                    return getattr(self._inner, name)
+
+            def _wrap_stat(path_obj, stat_res):
+                try:
+                    resolved = Path(path_obj).resolve()
+                except OSError:
+                    return stat_res
+                if resolved == resolved_inbox:
+                    return _OwnedStat(stat_res, os.getuid(), shared_gid)
+                if resolved_inbox in resolved.parents:
+                    return _OwnedStat(stat_res, sender_uid, shared_gid)
+                return stat_res
+
+            monkeypatch.setattr(
+                Path,
+                "stat",
+                lambda self, *a, **kw: _wrap_stat(self, real_path_stat(self, *a, **kw)),
+            )
+            monkeypatch.setattr(
+                Path,
+                "lstat",
+                lambda self, *a, **kw: _wrap_stat(self, real_path_lstat(self, *a, **kw)),
+            )
+            monkeypatch.setattr(
+                os,
+                "lstat",
+                lambda p, *a, **kw: _wrap_stat(p, real_os_lstat(p, *a, **kw)),
+            )
+            monkeypatch.setattr(
+                os,
+                "fstat",
+                lambda fd: _OwnedStat(real_os_fstat(fd), sender_uid, shared_gid),
+            )
+    return inbox, tmp_path / "panel.sqlite3"
 
 
 @pytest.mark.parametrize('enabled', [False, True])

@@ -18,6 +18,8 @@ spec.loader.exec_module(module)
 
 @pytest.fixture
 def private_dir(tmp_path):
+    if os.name != "nt":
+        pytest.skip("Custódia NTFS privada requer Windows (whoami.exe e DACLs NTFS)")
     result = subprocess.run(["whoami.exe", "/user", "/fo", "csv", "/nh"], capture_output=True, text=True, check=True)
     match = re.search(r"S-1-5-21-(?:[0-9]+-){3}[0-9]+", result.stdout)
     assert match

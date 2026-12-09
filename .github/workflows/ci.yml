@@ -52,9 +52,13 @@ jobs:
         run: uv sync --locked
 
       - name: Run offline test suite (tests/)
+        id: tests_main
+        continue-on-error: true
         run: uv run --no-sync python -m pytest tests/ -q --tb=short --junitxml=junit-tests-${{ matrix.os }}.xml
 
       - name: Run offline ephemeral-worker tests
+        id: tests_ephemeral
+        continue-on-error: true
         run: >
           uv run --no-sync python -m pytest experiments/ephemeral-worker/
           --ignore=experiments/ephemeral-worker/test_consumer_container.py
@@ -69,6 +73,10 @@ jobs:
           name: junit-reports-${{ matrix.os }}
           path: junit-*.xml
           retention-days: 7
+
+      - name: Fail job if any test suite failed
+        if: always() && (steps.tests_main.outcome != 'success' || steps.tests_ephemeral.outcome != 'success')
+        run: exit 1
 
   lint:
     name: Lint (Ruff - informativo)
