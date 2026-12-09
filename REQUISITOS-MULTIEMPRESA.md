@@ -98,7 +98,7 @@ Ao concluir ME-02 a ME-04, apresentar um único relatório consolidado: requisit
 | ME-03 | Implementada localmente (escopo já era aplicado por `AuthorizedSource`; verificado por testes); não homologada |
 | ME-04 | Implementada localmente (recência por empresa, identificação da empresa); não homologada |
 | ME-05 | **Concluída** em 09/12/2026: homologação local sintética e homologação operacional sintética no staging (VPS) pelo operador; ver "Conclusão operacional da ME-05" |
-| ME-06 | Pendente; autorização operacional separada |
+| ME-06 | Em andamento por subetapas autorizadas: **ME-06.1 (inventário) concluída** em 09/12/2026; ME-06.2 (preparação do release e da medição) em preparação, sem execução; produção e agendamento intocados |
 
 ### Resumo de progresso (ME-02 a ME-04)
 
@@ -193,6 +193,28 @@ Executada pelo operador na VPS de **staging**, com dados exclusivamente sintéti
 **Pendências para iniciar a ME-06 (ainda sem autorização):**
 - *Bloqueadores (pré-requisitos da seção 7):* (1) lista real de empresas e escopos confirmada pelo responsável/cliente, incluindo a regra para a empresa 6 (escopo de produção com a empresa 6 preservada; ativar `IBD_IMPORT_COMPANIES` muda a semântica de importação de substituição integral para por empresa); (2) imagem e pacote Windows identificados e validados, com o produtor exercido contra SQL Anywhere (fora do escopo desta homologação sintética); (3) janela operacional e autorização expressa; (4) backup externo e restauração verificáveis para o ambiente de produção (no staging a cópia externa passou; a restauração na VPS ainda não foi ensaiada); (5) procedimento de implantação e rollback de produção aprovado (o runbook cobre o staging).
 - *Melhorias opcionais:* ensaiar a restauração do backup no staging; comparar o job Ruff informativo com o baseline; avaliar se o build GHCR deve continuar disparando em `feature/multiempresa`; exibir falha específica por empresa no painel (RF-17, hoje só no log do sincronizador); versionar o runbook e remover o arquivo local `.tgz`; corrigir a referência de hash em `docs/projeto/DECISOES.md` (D216-07).
+
+### ME-06.1 — Inventário real das empresas do Domínio (RA-SERVIDOR, 09/12/2026)
+
+Executada pelo operador, somente leitura, com o pacote independente `ibd-inventario-me06` (commit 5edab16, manifesto SHA-256 com 99/99 arquivos conferidos), reutilizando o modo `listar-empresas` do supervisor, a credencial DPAPI e o ODBC operacionais; a credencial não foi migrada nem alterada e nada foi publicado. Evidências informadas pelo operador; este agente não acessou o RA-SERVIDOR.
+
+- Resultado: `EXIT_CODE=0`; **131 empresas** em 2 páginas; empresa 6 presente. Última execução da tarefa `IBD-Sincronizacao-Operacional` (13h): `LastTaskResult=0`.
+- Códigos: 1 a 98; 9996, 9999, 10000 a 10007, 10051 a 10059, 10101 a 10109, 10151, 10152, 10211, 99999 e 100016.
+- Ambiente confirmado: Python `C:\IBD\production\.venv\Scripts\python.exe` (compartilhado entre releases); release `C:\IBD\productionelease-5edab16`; credencial `C:\IBD\production\sync-runtime\credentials.dpapi`; identidade operacional confirmada por comparação de SIDs.
+- Decisão do responsável: o cliente deseja sincronizar todas as empresas do Domínio; a empresa 6 é preservada; o painel mantém o endereço atual. As **131 empresas são o escopo candidato**, sem exclusões por suposição. Nenhuma situação cadastral nem contagem de funcionários foi obtida (inventário só de códigos).
+
+**Compatibilidade dos códigos (ME-06.2, verificação local sintética com os 131 códigos reais, sem dados reais):** aceitos pelo parser/validador de escopo do produtor, pelo escopo do importer (`IBD_IMPORT_COMPANIES`), pela importação por empresa e `company_state` (inclui 100016 e 6), pelas permissões de usuário por empresa e pela credencial do receiver; um receptor sem a empresa 100016 rejeita o snapshot inteiro (`company_out_of_scope`). Modelo de tamanho v3 sintético: cerca de 565 bytes por funcionário (2 aquisitivos e 1 ASO), logo 16 MiB comportam cerca de 29 mil funcionários no total (média de 226 por empresa em 131 empresas); o tamanho real dependerá do cliente e **não foi medido**.
+
+### ME-06.3 — Medição real (RA-SERVIDOR, 09/12/2026)
+
+Medição somente leitura, sem publicação (pacote `ibd-medicao-me06`, EXIT 0): 131 empresas em 4,05 s; 286 funcionários, 612 férias, 408 ASOs; memória de commit 24,9 MiB, working set 39,3 MiB; snapshot avaliado 246.402 B (payload 225.055 B) frente ao limite de 16 MiB; 0 empresas omitidas, nenhum limite atingido; situação 150 ativos/134 desligados/1 afastado/1 desconhecida. Decisões do responsável: manter as 131 empresas em um único escopo, sem lotes; manter os limites atuais de memória e snapshot e a frequência horária; preservar as regras funcionais de férias/ASO; não excluir empresas vazias ou códigos especiais por suposição.
+
+### ME-06.4 — Preparação da implantação em produção (09/12/2026; nada executado em produção)
+
+Preparado: (a) `docs/homologacao/me06-runbook-producao.md` — inventário somente leitura, backup coordenado com verificação e cópia externa cifrada, atualização Linux, sequência Linux→Windows, permissões, reconciliação e rollback; (b) pacote Windows `ibd-windows-me06` (release `70436b6`, `empresas.csv` com 131 códigos, `1-preparar`/`2-ativar`/`3-reverter`, manifesto SHA-256), testado localmente com tarefa agendada fictícia (simulação, ativação e reversão restauram a ação original; a credencial nunca é tocada); (c) teste direcionado `tests/test_me06_panel_131.py` (painel e PDFs com 131 empresas sintéticas, escopos de usuário e reconciliação de contagens: 6 passaram).
+Imagem candidata: todos os commits que compõem a produção conhecida (`fa97eb8`, `5edab16`, `5ccb283`) são ancestrais de `a4db20d`; por isso a candidata preserva as correções atuais. Se a imagem em produção for anterior a `5ccb283`, a atualização trará também as mudanças já homologadas de interface e regras de férias/ASO.
+Validação local complementar: `1-preparar.ps1` executado do início ao fim com Python real (venv) e configuração DPAPI sintética (`PREPARAR=PASS`, `configuracao_valida`, credencial intacta). EXIT 3 da sincronização é resultado parcial, nunca aprovação da implantação; a reconciliação usa as contagens da primeira extração operacional, e os números da ME-06.3 ficam como referência histórica.
+Pendências para o operador (não verificáveis sem acesso): commit/digest da imagem hoje em produção, agendador do importer, usuários e permissões atuais, destino da cópia externa. O escopo administrativo das empresas novas só pode ser provisionado após a primeira importação. Cron/timer do importer deve permanecer desligado até a primeira importação validada.
 
 ## 9. Decisões ainda não fechadas
 
