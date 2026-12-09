@@ -1,6 +1,8 @@
 """Painel local de demonstração; não abre conexão ODBC."""
 
+import hashlib
 import logging
+import mimetypes
 import os
 import secrets
 import sqlite3
@@ -68,6 +70,30 @@ from integracao_bd_dominio.snapshots import database_path
 from integracao_bd_dominio.stored_data import StoredSource
 
 templates = Jinja2Templates(directory=str(Path(__file__).parent / "templates"))
+STATIC_DIR = Path(__file__).parent / "static"
+STATIC_CACHE_CONTROL = "public, max-age=31536000, immutable"
+mimetypes.add_type("font/woff2", ".woff2")  # o mimetypes do Python 3.12 não conhece WOFF2
+
+
+def static_hashes() -> dict[str, str]:
+    """Versão determinística (SHA-256 truncado) de cada recurso público de /static."""
+    return {
+        path.relative_to(STATIC_DIR).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()[:16]
+        for path in sorted(STATIC_DIR.rglob("*")) if path.is_file()
+    }
+
+
+STATIC_HASHES = static_hashes()
+
+
+def _static_url(request: Request, path: str):
+    """URL do recurso com ?v=<hash do conteúdo>; só essa forma recebe cache HTTP."""
+    url = request.url_for("static", path=path)
+    version = STATIC_HASHES.get(path)
+    return url.include_query_params(v=version) if version else url
+
+
+templates.env.globals["static_url"] = _static_url
 logger = logging.getLogger(__name__)
 SESSION_COOKIE_NAME = "ibd5_session"
 LOGIN_CSRF_TOKEN_LIMIT = 4
@@ -250,7 +276,9 @@ def _branch_ids(source, company):
             if row["company_id"] == company and type(row.get("branch_id")) is int}
 
 
-def select_vacations(source, *, company=None, branch=None, status=None, today=None, reference_date=None):
+def select_vacations(source, *, company=None, branch=None, status=None, today=None, reference_date=None,
+                     details=True):
+    """`details=False` omite avos, dias e saldo (só prazo e grupo), para quem apenas conta por status."""
     ref_date = reference_date or today or date.today()
     if branch is not None and (type(branch) is not int or branch not in _branch_ids(source, company)):
         return []
@@ -259,16 +287,17 @@ def select_vacations(source, *, company=None, branch=None, status=None, today=No
         normalized = {**raw, "functional_status": functional_status(raw.get("functional_status"))}
         if not vacation_period_is_operational(normalized):
             continue
-        rows.append(
-            {
-                **normalized,
-                "status": vacation_deadline_status(normalized, ref_date),
-                "group": vacation_group(normalized),
-                "avos": vacation_avos(normalized, ref_date) if normalized.get("original_status") == 1 else None,
-                "proportional_days": vacation_proportional_days(normalized, ref_date),
-                "days_remaining": vacation_remaining_days(normalized),
-            }
-        )
+        row = {
+            **normalized,
+            "status": vacation_deadline_status(normalized, ref_date),
+            "group": vacation_group(normalized),
+        }
+        if details:
+            avos = vacation_avos(normalized, ref_date) if normalized.get("original_status") == 1 else None
+            row["avos"] = avos
+            row["proportional_days"] = vacation_proportional_days(normalized, ref_date, avos=avos)
+            row["days_remaining"] = vacation_remaining_days(normalized)
+        rows.append(row)
     return [
         row
         for row in rows
@@ -492,6 +521,13 @@ def create_app(source: ReportSource | None = None) -> FastAPI:
         name="static",
     )
 
+    snapshot_gate = Lock()
+
+    def load_pinned():
+        """Fixa o snapshot fora do event loop; um carregamento por vez evita disputa de GIL entre cargas."""
+        with snapshot_gate:
+            return source.for_request()
+
     def report_source(request):
         return request.state.report_source
 
@@ -501,7 +537,10 @@ def create_app(source: ReportSource | None = None) -> FastAPI:
         pinned = getattr(request.state, "admin_company_source", None)
         if not isinstance(pinned, StoredSource):
             return metadata
-        allowed = [item["id"] for item in request.state.report_source.companies()]
+        allowed = getattr(request.state, "allowed_company_ids", None)
+        if allowed is None:  # uma resolução por requisição (a fonte fixada é imutável)
+            allowed = request.state.allowed_company_ids = [
+                item["id"] for item in request.state.report_source.companies()]
         scoped = pinned.company_metadata([company] if company in allowed else allowed)
         if scoped is None:
             return metadata
@@ -509,6 +548,12 @@ def create_app(source: ReportSource | None = None) -> FastAPI:
         scoped = replace(scoped, local_import_failure_at=failure)
         return resolve_metadata(source_kind, scoped, declaration, now=metadata.evaluated_at,
                                 future_seconds=future_seconds, max_age_hours=update_age)
+
+    def public_meta(request):
+        """Metadados da página de login (sem snapshot); com snapshot fixado, os completos."""
+        if getattr(request.state, "report_metadata", None) is not None:
+            return page_meta(request)
+        return {"mode": app.state.data_mode, "theme": _session_theme(request), "theme_csrf": _theme_csrf(request)}
 
     def page_meta(request, company=None):
         current = report_source(request)
@@ -543,7 +588,11 @@ def create_app(source: ReportSource | None = None) -> FastAPI:
         is_admin = False
         allowed_modules = frozenset()
         allowed_companies = frozenset()
-        if request.session.get("authenticated"):
+        path = request.url.path
+        # Recursos estáticos públicos não dependem de sessão nem de snapshot. /health continua
+        # exigindo snapshot legível: é o sinal de saúde do contêiner (deploy/*/compose).
+        public_asset = path.startswith("/static/")
+        if not public_asset and request.session.get("authenticated"):
             if auth_mode == "individual" and request.session.get("auth_mode") == "individual":
                 user_id = request.session.get("user_id")
                 version = request.session.get("session_version")
@@ -591,8 +640,11 @@ def create_app(source: ReportSource | None = None) -> FastAPI:
             or (request.url.path in {"/asos", "/asos.pdf"} and "asos" not in allowed_modules)
         ):
             response = HTMLResponse("Acesso não autorizado", status_code=403)
+        elif public_asset or path == "/preferences/theme" or (path == "/login" and principal is None):
+            # Nenhum desses caminhos lê o snapshot: evita a desserialização e o I/O no event loop.
+            response = await call_next(request)
         else:
-            pinned = source.for_request() if isinstance(source, StoredSource) else source
+            pinned = await run_in_threadpool(load_pinned) if isinstance(source, StoredSource) else source
             request.state.admin_company_source = pinned
             request.state.report_source = AuthorizedSource(
                 pinned, allowed_companies
@@ -607,7 +659,13 @@ def create_app(source: ReportSource | None = None) -> FastAPI:
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["Referrer-Policy"] = "same-origin"
         response.headers["Content-Security-Policy"] = CONTENT_SECURITY_POLICY
-        response.headers["Cache-Control"] = "no-store"
+        response.headers["Cache-Control"] = (
+            STATIC_CACHE_CONTROL
+            if path.startswith("/static/") and response.status_code in (200, 304)
+            and STATIC_HASHES.get(path[len("/static/"):]) is not None
+            and request.query_params.get("v") == STATIC_HASHES[path[len("/static/"):]]
+            else "no-store"
+        )
         if environment == "production" and request.url.scheme == "https":
             response.headers["Strict-Transport-Security"] = "max-age=31536000"
         return response
@@ -623,7 +681,7 @@ def create_app(source: ReportSource | None = None) -> FastAPI:
     def login_page(request: Request):
         token = _issue_login_csrf(request)
         return templates.TemplateResponse(
-            request, "login.html", {"csrf": token, "meta": page_meta(request)}
+            request, "login.html", {"csrf": token, "meta": public_meta(request)}
         )
 
     @app.post("/login")
@@ -665,7 +723,7 @@ def create_app(source: ReportSource | None = None) -> FastAPI:
                 {
                     "csrf": token,
                     "error": "Credenciais inválidas",
-                    "meta": page_meta(request),
+                    "meta": public_meta(request),
                 },
                 status_code=401,
             )
@@ -836,7 +894,7 @@ def create_app(source: ReportSource | None = None) -> FastAPI:
         if request.state.allowed_modules:
             metrics["companies"] = len(current.companies())
         if "vacations" in request.state.allowed_modules:
-            metrics["vacations"] = len(select_vacations(current, status="próximas do prazo", today=today))
+            metrics["vacations"] = len(select_vacations(current, status="próximas do prazo", today=today, details=False))
         if "asos" in request.state.allowed_modules and selected is not None:
             metrics['overdue'] = len(select_asos(current, company=selected, status='vencido', view=aso_view, today=today))
             metrics['upcoming'] = len(select_asos(current, company=selected, status='próximo do vencimento', view=aso_view, today=today))

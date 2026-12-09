@@ -8,7 +8,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{% block title %}IBD-5{% endblock %} · Integração BD Domínio</title>
-  <link href="{{ request.url_for('static', path='app.css') }}" rel="stylesheet">
+  <link href="{{ static_url(request, 'app.css') }}" rel="stylesheet">
 </head>
 <body class="{% if request.session.get('authenticated') %}app-body{% else %}login-body{% endif %}" data-theme="{{ current_theme }}">
 <a class="skip-link" href="#main-content">Ir para o conteúdo principal</a>
@@ -16,7 +16,7 @@
   <div class="app-shell">
     <aside class="sidebar" aria-label="Navegação principal">
       <a class="brand" href="/" aria-label="Continus Contabilidade, início">
-        <img class="brand-logo" src="{{ request.url_for('static', path='brand/continus-horizontal-dark.svg') }}" alt="Continus Contabilidade">
+        <img class="brand-logo" src="{{ static_url(request, 'brand/continus-horizontal-dark.svg') }}" alt="Continus Contabilidade">
       </a>
 
       <div class="sidebar-section">
@@ -64,8 +64,8 @@
           <div class="topbar-left">
             <a class="mobile-brand" href="/" aria-label="Continus Contabilidade, início">
               <picture>
-                <source media="(max-width: 380px)" srcset="{{ request.url_for('static', path='brand/continus-symbol.svg') }}">
-                <img class="mobile-brand-logo mobile-brand-light" src="{{ request.url_for('static', path='brand/continus-horizontal-light.svg') }}" alt="Continus Contabilidade">
+                <source media="(max-width: 380px)" srcset="{{ static_url(request, 'brand/continus-symbol.svg') }}">
+                <img class="mobile-brand-logo mobile-brand-light" src="{{ static_url(request, 'brand/continus-horizontal-light.svg') }}" alt="Continus Contabilidade">
               </picture>
             </a>
             <span class="topbar-label">Integração BD Domínio</span>

@@ -1,5 +1,8 @@
 # Estado atual — Integração BD Domínio (referência inicial)
 
+## Incremento ativo — PERF-01 (09/12/2026)
+Otimização de desempenho pós-ME06 implementada e validada localmente na branch `perf/perf-01-pos-me06` (3192 testes passaram, benchmarks sintéticos 131 empresas). Requisitos, resultados, riscos e limites em [PERF-01](incrementos/PERF-01-otimizacao-pos-me06.md). Não publicada: build, imagem e deploy aguardam autorização.
+
 ## I25.5B — trabalho em andamento
 
 Na continuação, seis testes direcionados de retenção passaram, incluindo migração sintética das versões 1 e 2 e preservação de intenção, confirmação e nonce. O prazo global HTTPS e a homologação integrada continuam pendentes; nenhuma nova imagem foi construída nesta continuação.

@@ -189,6 +189,7 @@ def test_legacy_default_startup_reads_v1_and_rejects_v3(tmp_path, monkeypatch):
     client.close()
     monkeypatch.setenv('IBD_SQLITE_PATH', str(modern))
     client = TestClient(create_app(), base_url='http://127.0.0.1', client=('127.0.0.1', 50000))
-    with pytest.raises(ValueError):
-        client.get('/login')
+    assert client.get('/login').status_code == 200  # PERF-01B: a página pública de login não lê o snapshot
+    with pytest.raises(ValueError):  # o redirecionamento pós-login e as páginas de dados falham fechados
+        sign_in(client)
     client.close()

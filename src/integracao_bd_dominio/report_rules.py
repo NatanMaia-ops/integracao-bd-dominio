@@ -167,14 +167,22 @@ def vacation_avos(row, reference_date: date) -> int | None:
     return min(avos, 12)
 
 
-def vacation_proportional_days(row, reference_date: date) -> int | float | None:
-    """Calcula dias proporcionais na data-base apenas para situação homologada (SITUACAO=1)."""
+_UNSET = object()
+
+
+def vacation_proportional_days(row, reference_date: date, *, avos=_UNSET) -> int | float | None:
+    """Calcula dias proporcionais na data-base apenas para situação homologada (SITUACAO=1).
+
+    `avos` permite reutilizar o valor de vacation_avos já calculado para a mesma
+    linha e data-base (PERF-01A); omitido, é calculado aqui, como antes.
+    """
     if row.get("original_status") != OPEN_VACATION_STATUS_CODE:
         return None
     entitled = row.get("days_entitled")
     if not _is_non_negative_number(entitled):
         return None
-    avos = vacation_avos(row, reference_date)
+    if avos is _UNSET:
+        avos = vacation_avos(row, reference_date)
     if avos is None:
         return None
     return _normalize_number((float(entitled) * avos) / 12.0)

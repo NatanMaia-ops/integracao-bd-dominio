@@ -18,14 +18,26 @@ class StoredSource:
         self._pinned = pinned
         self._pinned_snapshot = snapshot
         self._allow_v3 = allow_v3 is True
+        self._validated = False
+        self._memo = {}
 
     def _snapshot(self):
         value = self._pinned_snapshot if self._pinned else load_snapshot(self.path, allow_v3=self._allow_v3)
         if self._pinned and value is not None and value.get("version") == 3:
             if not self._allow_v3:
                 raise ValueError("Versão de snapshot incompatível")
-            validate_snapshot({k: v for k, v in value.items() if k not in _LOADED_EXTRAS}, allow_v3=True)
+            if not self._validated:  # a versão fixada é imutável: valida uma vez por requisição
+                validate_snapshot({k: v for k, v in value.items() if k not in _LOADED_EXTRAS}, allow_v3=True)
+                self._validated = True
         return value
+
+    def _derived(self, key, build):
+        """Resultado derivado da versão fixada, calculado uma vez; sem fixação, sempre recalculado."""
+        if not self._pinned:
+            return build()
+        if key not in self._memo:
+            self._memo[key] = build()
+        return self._memo[key]
 
     def for_request(self):
         """Fixa uma versão para todos os métodos usados na mesma resposta."""
@@ -126,7 +138,27 @@ class StoredSource:
 
     def _company_states(self):
         snapshot = self._snapshot()
-        return {row["codi_emp"]: row for row in snapshot.get("company_state", [])} if snapshot else {}
+        return self._derived("states", lambda: (
+            {row["codi_emp"]: row for row in snapshot.get("company_state", [])} if snapshot else {}))
+
+    def _employee_counts(self):
+        """Funcionários e classificações desconhecidas por empresa, em uma só passagem."""
+        snapshot = self._snapshot()
+
+        def build():
+            total, unknown = {}, {}
+            for row in snapshot["employees"] if snapshot else ():
+                code = row["codi_emp"]
+                total[code] = total.get(code, 0) + 1
+                if functional_status(row["situacao_funcional"]) == "desconhecida":
+                    unknown[code] = unknown.get(code, 0) + 1
+            return total, unknown
+
+        return self._derived("counts", build)
+
+    def unknown_employee_counts(self):
+        """Mapa empresa -> funcionários de situação desconhecida (ausente = 0)."""
+        return dict(self._employee_counts()[1])
 
     def company_metadata(self, companies):
         """Metadados da empresa menos recente entre as indicadas; None sem estado por empresa confiável."""
@@ -149,10 +181,11 @@ class StoredSource:
         if not snapshot or not states:
             return []
         names = {row["codi_emp"]: row["nome_emp"] for row in snapshot["companies"]}
+        totals = self._employee_counts()[0]
         return [
             {"id": code, "name": names.get(code, ""), "snapshot_id": states[code]["snapshot_id"],
              "generated_at": states[code]["generated_at"], "imported_at": states[code]["imported_at"],
-             "employees": sum(row["codi_emp"] == code for row in snapshot["employees"])}
+             "employees": totals.get(code, 0)}
             for code in companies if code in states
         ]
 
@@ -161,16 +194,8 @@ class StoredSource:
         return snapshot["imported_at"] if snapshot else None
 
     def unknown_employee_count(self, *, company=None):
-        snapshot = self._snapshot()
-        return (
-            sum(
-                (company is None or row["codi_emp"] == company)
-                and functional_status(row["situacao_funcional"]) == "desconhecida"
-                for row in snapshot["employees"]
-            )
-            if snapshot
-            else 0
-        )
+        unknown = self._employee_counts()[1]
+        return sum(unknown.values()) if company is None else unknown.get(company, 0)
 
     def update_state(self):
         snapshot = self._snapshot()

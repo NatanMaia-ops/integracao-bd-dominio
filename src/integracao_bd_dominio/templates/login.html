@@ -5,7 +5,7 @@
 <section class="login-panel" aria-labelledby="login-title">
   <div class="login-intro">
     <div class="login-brand">
-      <img class="login-logo" src="{{ request.url_for('static', path='brand/continus-stacked-dark.svg') }}" alt="Continus Contabilidade">
+      <img class="login-logo" src="{{ static_url(request, 'brand/continus-stacked-dark.svg') }}" alt="Continus Contabilidade">
     </div>
     <div class="login-intro-copy">
       <span class="login-tag">{{ icon('layers', 'app-icon app-icon-sm') }} Integração BD Domínio</span>

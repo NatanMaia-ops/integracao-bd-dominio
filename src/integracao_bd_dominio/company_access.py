@@ -73,7 +73,8 @@ class AuthorizedSource:
         if company is not None:
             permitted &= {company}
         if isinstance(self._source, StoredSource):
-            return sum(self._source.unknown_employee_count(company=key) for key in permitted)
+            unknown = self._source.unknown_employee_counts()
+            return sum(unknown.get(key, 0) for key in permitted)
         return len({row["id"][:2] for row in self.certificates()
                     if row["company_id"] in permitted
                     and functional_status(row.get("functional_status")) == "desconhecida"})
