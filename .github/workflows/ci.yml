@@ -52,11 +52,11 @@ jobs:
         run: uv sync --locked
 
       - name: Run offline test suite (tests/)
-        run: uv run --no-sync pytest tests/ -q --tb=short --junitxml=junit-tests-${{ matrix.os }}.xml
+        run: uv run --no-sync python -m pytest tests/ -q --tb=short --junitxml=junit-tests-${{ matrix.os }}.xml
 
       - name: Run offline ephemeral-worker tests
         run: >
-          uv run --no-sync pytest experiments/ephemeral-worker/
+          uv run --no-sync python -m pytest experiments/ephemeral-worker/
           --ignore=experiments/ephemeral-worker/test_consumer_container.py
           --ignore=experiments/ephemeral-worker/test_image_runtime.py
           --ignore=experiments/ephemeral-worker/test_output_handoff.py
