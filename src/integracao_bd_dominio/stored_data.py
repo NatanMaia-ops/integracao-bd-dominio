@@ -5,7 +5,7 @@ from datetime import UTC, date, datetime
 from integracao_bd_dominio.report_rules import functional_status
 from integracao_bd_dominio.limits import data_limits
 from integracao_bd_dominio.provenance import Freshness, SnapshotMetadata, SourceKind, resolve_metadata
-from integracao_bd_dominio.snapshots import load_snapshot, validate_snapshot
+from integracao_bd_dominio.snapshots import _LOADED_EXTRAS, load_snapshot, validate_snapshot
 
 
 def _date(value):
@@ -24,7 +24,7 @@ class StoredSource:
         if self._pinned and value is not None and value.get("version") == 3:
             if not self._allow_v3:
                 raise ValueError("Versão de snapshot incompatível")
-            validate_snapshot({k: v for k, v in value.items() if k not in ("imported_at", "local_import_failure_at")}, allow_v3=True)
+            validate_snapshot({k: v for k, v in value.items() if k not in _LOADED_EXTRAS}, allow_v3=True)
         return value
 
     def for_request(self):
@@ -122,6 +122,38 @@ class StoredSource:
                 "expiration": _date(row["data_vencimento"]),
             }
             for row in snapshot["certificates"]
+        ]
+
+    def _company_states(self):
+        snapshot = self._snapshot()
+        return {row["codi_emp"]: row for row in snapshot.get("company_state", [])} if snapshot else {}
+
+    def company_metadata(self, companies):
+        """Metadados da empresa menos recente entre as indicadas; None sem estado por empresa confiável."""
+        snapshot = self._snapshot()
+        states = self._company_states()
+        companies = list(companies)
+        if not snapshot or not companies or any(code not in states for code in companies):
+            return None
+        oldest = min((states[code] for code in companies),
+                     key=lambda row: (datetime.fromisoformat(row["imported_at"]),
+                                      datetime.fromisoformat(row["generated_at"])))
+        return SnapshotMetadata.from_snapshot({
+            **snapshot, "snapshot_id": oldest["snapshot_id"],
+            "generated_at": oldest["generated_at"], "imported_at": oldest["imported_at"]})
+
+    def company_status_rows(self, companies):
+        """Última atualização válida e contagem de funcionários por empresa (estado vazio ≠ desatualizado)."""
+        snapshot = self._snapshot()
+        states = self._company_states()
+        if not snapshot or not states:
+            return []
+        names = {row["codi_emp"]: row["nome_emp"] for row in snapshot["companies"]}
+        return [
+            {"id": code, "name": names.get(code, ""), "snapshot_id": states[code]["snapshot_id"],
+             "generated_at": states[code]["generated_at"], "imported_at": states[code]["imported_at"],
+             "employees": sum(row["codi_emp"] == code for row in snapshot["employees"])}
+            for code in companies if code in states
         ]
 
     def last_sync(self):

@@ -1,0 +1,122 @@
+# IBD — Requisitos e execução do multiempresa
+
+**Data:** 09/12/2026  
+**Estado:** proposta para aprovação do responsável pelo projeto  
+**Branch:** `feature/multiempresa`  
+**Referência inicial:** `078117f` (ME-01); baseline `c26fef7`.
+
+## 1. Objetivo
+
+Evoluir o IBD de uma operação piloto de empresa única para uma operação com múltiplas empresas explicitamente autorizadas, mantendo consistência, disponibilidade dos últimos dados válidos, isolamento por empresa e compatibilidade com a operação atual. Priorizar entrega funcional e simplicidade. Não ampliar a infraestrutura DevOps.
+
+## 2. Estado inicial
+
+Segundo o relatório de implementação da ME-01, existem parsing de configuração multiempresa, extração com isolamento opt-in de falhas e validação de subconjunto autorizado na dupla leitura. Foram reportados 101 testes aprovados. A integração com o supervisor Windows, a política de importação parcial e a revisão da interface ainda estão pendentes. O relatório não substitui a inspeção do código. ME-01 implementada, não homologada operacionalmente.
+
+DEVOPS-01 a 04 permanecem como base. DEVOPS-05 a 07 suspensos; `STAGING_CD_ENABLED` desabilitado. CI, GHCR e staging no Easypanel permanecem. Implantação manual supervisionada por digest. O gate SQLite do CD automático não é requisito para desenvolver o multiempresa; não presumir que esteja homologado.
+
+## 3. Regras de execução do agente
+
+- Trabalhar na branch `feature/multiempresa`; preservar `main`, produção e configurações operacionais.
+- Inspecionar e reutilizar os componentes existentes antes de implementar. Não reimplementar funcionalidades já cobertas.
+- Executar ME-02 a ME-04 em sequência sem solicitar aprovação intermediária para decisões técnicas reversíveis dentro deste escopo. Agrupar mudanças relacionadas; evitar documentação e abstrações redundantes.
+- Executar testes pertinentes durante o desenvolvimento e regressão completa antes de declarar o conjunto pronto para homologação. Registrar resultados reais, skips, falhas e limitações; não declarar PASS sem evidência.
+- Após aprovação deste documento pelo responsável, ficam autorizados commits locais das mudanças dentro do escopo, inclusive atualização controlada das referências SHA-256 auditadas F1-B necessárias ao supervisor, preservando seus controles. Push da branch somente se autorizado pela política vigente ou explicitamente pelo responsável.
+- Não acessar VPS, RA-SERVIDOR, banco real ou credenciais reais nesta autorização. Não ativar CD, alterar infraestrutura ou implantar em produção. Usar fixtures sintéticas.
+- Interromper somente diante de incompatibilidade de contrato, necessidade de migração irreversível, decisão de negócio não definida, risco de exposição de dados, falha não resolvida ou necessidade de acesso operacional. Não contornar controles para fazer testes passarem.
+- Manter um resumo de progresso neste documento ou no registro de estado existente, sem criar um documento por microetapa.
+
+## 4. Requisitos funcionais e técnicos
+
+### ME-01 — Configuração e extração (implementada; verificar integração)
+
+- RF-01: aceitar lista explícita de códigos de empresas autorizadas, validada e sem ambiguidades; rejeitar configuração inválida ou vazia. Não descobrir e incluir automaticamente todas as empresas.
+- RF-02: preservar a configuração de empresa única e o comportamento legado por padrão. Reutilizar `ExtractionScope`, `parse_extraction_companies` e os validadores existentes.
+- RF-03: extrair dados por empresa, preservando a identificação `codi_emp` e o relacionamento empregado/filial/empresa. Identificadores locais iguais em empresas diferentes não podem colidir.
+- RF-04: isolar falhas específicas de empresa, continuar as demais quando seguro e abortar diante de falha global ou impossibilidade de garantir consistência. Se todas falharem, não publicar atualização válida.
+
+### ME-02 — Sincronização e importação
+
+- RF-05: integrar a configuração multiempresa ao fluxo `sync_operacional_windows.py` e ao supervisor `supervise_sqlanywhere17_metadata.py`, preservando `--empresa`, DPAPI, controles ODBC, timeouts e restrições de leitura. Não registrar segredos ou dados pessoais desnecessários.
+- RF-06: exigir dupla leitura consistente por empresa, comparando conteúdo canônico e identidade/escopo. Empresa divergente, ausente em uma leitura ou parcialmente extraída não pode ser considerada válida. Não enfraquecer o guard nem prometer isolamento transacional que a fonte não oferece.
+- RF-07: atualizar somente empresas com extração integralmente válida. Preservar dados anteriores das empresas com falha ou não incluídas na rodada. Uma empresa validamente extraída com zero funcionários deve atualizar para o estado vazio, sem ser confundida com falha.
+- RF-08: manter idempotência, atomicidade das atualizações aceitas e integridade referencial. Impedir regressão temporal por empresa; definir comportamento determinístico para mesma data com conteúdo divergente e rejeitar conflitos não resolvidos.
+- RF-09: validar escopo autorizado no produtor e na recepção/importação, usando configuração confiável do lado receptor quando necessária; não confiar apenas na lista declarada pelo remetente. Rejeitar conteúdo fora do escopo e inconsistências entre metadados e registros.
+- RF-10: preservar autenticação, validação de integridade, proteção contra replay e compatibilidade do contrato v3. Não alterar silenciosamente sua semântica. Se v3 não representar atualizações parciais com segurança, avaliar snapshots independentes por empresa dentro do contrato existente; se ainda insuficiente, apresentar proposta de evolução e aguardar aprovação.
+- RF-11: permitir diagnóstico por empresa (sucesso, falha, última atualização válida), sem expor credenciais ou conteúdo pessoal em logs. Não apresentar dados preservados como recém-atualizados.
+
+### ME-03 — Isolamento e permissões
+
+- RF-12: aplicar escopo autorizado no servidor em todas as consultas, indicadores, endpoints, relatórios e PDFs. A seleção no navegador não constitui autorização.
+- RF-13: impedir acesso cruzado por URL, parâmetros, IDs de registros, exportações ou agregações. Usuários sem escopo não recebem dados de empresas; administrador visualiza somente o escopo concedido segundo a política existente.
+- RF-14: preservar autenticação, sessão, CSRF e controles de acesso existentes. Revisar chaves, joins, filtros e caches para evitar colisões e vazamento entre empresas.
+
+### ME-04 — Interface multiempresa
+
+- RF-15: disponibilizar seleção de empresa entre as autorizadas; preservar a experiência de usuário com apenas uma empresa. Exibir identificação clara da empresa selecionada.
+- RF-16: aplicar a seleção consistentemente ao dashboard, férias, ASOs e respectivos relatórios/PDFs. Preservar layout e regras de negócio atuais; não redesenhar toda a interface.
+- RF-17: apresentar última atualização válida por empresa e distinguir dados desatualizados de dados vazios. Exibir falha específica apenas quando houver informação confiável disponível; não inferir falha a partir de ausência de registros.
+- RF-18: não incluir visão consolidada de todas as empresas como requisito obrigatório; caso já exista, garantir que agregue exclusivamente empresas autorizadas. Novas funcionalidades de negócio fora deste escopo ficam pendentes de aprovação.
+
+## 5. Matriz mínima de aceite sintético (ME-02 a ME-05)
+
+| ID | Cenário | Resultado esperado |
+|---|---|---|
+| AC-01 | Configuração legada de uma empresa | Fluxo anterior preservado |
+| AC-02 | Três empresas autorizadas, IDs locais coincidentes | Dados completos e separados |
+| AC-03 | Falha isolada na empresa 2 | Empresas 1 e 3 atualizadas; empresa 2 preservada |
+| AC-04 | Recuperação da empresa 2 | Atualização normal sem perda das demais |
+| AC-05 | Empresa válida sem funcionários | Estado vazio atualizado somente nessa empresa |
+| AC-06 | Todas falham ou conexão global indisponível | Nenhuma atualização inválida; estado anterior preservado |
+| AC-07 | Divergência entre duas leituras | Empresa divergente não publicada como válida |
+| AC-08 | Snapshot duplicado, antigo ou conflitante | Sem duplicação ou regressão; conflito tratado com segurança |
+| AC-09 | Empresa não autorizada ou registros de outra empresa | Rejeição segura, sem mutação indevida |
+| AC-10 | Falha durante importação | Sem estado parcialmente aplicado ou inconsistente |
+| AC-11 | Usuários com escopos distintos e sem escopo | Acesso restrito em páginas, APIs, indicadores e PDFs |
+| AC-12 | Alteração manual de URL/parâmetro/ID | Nenhum acesso cruzado |
+| AC-13 | Troca de empresa na interface | Dados, identificação e relatórios coerentes |
+| AC-14 | Empresa com dados preservados após falha | Data da última atualização válida não avança |
+| AC-15 | Reinício e reprocessamento | Estado persistente e idempotente |
+| AC-16 | Regressão do fluxo A1 e contrato v3 | Testes existentes aprovados ou impedimentos explicitados |
+
+## 6. ME-05 — Homologação integrada
+
+Preparar execução sintética ponta a ponta: extração simulada, supervisor/guard, publicação HTTPS, receiver, importer, SQLite persistente e interface autenticada. Validar a matriz acima, compatibilidade com o piloto, regressão completa e build da imagem. Utilizar CI/GHCR existentes quando a branch e os workflows permitirem; não ampliar DevOps apenas para isso. Se necessário, solicitar autorização específica para publicar e implantar manualmente a imagem por digest no staging existente. Não utilizar dados reais. Registrar digest, testes e limitações. Homologação local não equivale a homologação na VPS.
+
+## 7. ME-06 — Expansão operacional (autorização separada)
+
+Pré-requisitos: ME-05 aprovada; lista real de empresas e escopos confirmada pelo responsável/cliente; backup externo funcional e recuperação verificável; procedimento manual de implantação e rollback compatível com os bancos; janela operacional autorizada; imagem e pacote Windows identificados e validados. Não presumir que a restauração local cubra perda da VPS. Planejar piloto incremental, preservando empresa 6 e monitorando atualização por empresa. Não executar sem aprovação explícita. A expansão não autoriza acesso indiscriminado a todas as empresas do Domínio.
+
+## 8. Entrega esperada e acompanhamento
+
+Ao concluir ME-02 a ME-04, apresentar um único relatório consolidado: requisitos atendidos/pendentes, arquivos e commits, decisões técnicas relevantes, testes executados com resultados, riscos e instruções de homologação. Continuar autonomamente na preparação local de ME-05 se não houver bloqueio. Solicitar intervenção somente nos limites da seção 3.
+
+| Etapa | Estado (09/12/2026) |
+|---|---|
+| ME-01 | Implementada (`078117f`); integração concluída na ME-02 |
+| ME-02 | Implementada localmente; testes sintéticos aprovados; não homologada |
+| ME-03 | Implementada localmente (escopo já era aplicado por `AuthorizedSource`; verificado por testes); não homologada |
+| ME-04 | Implementada localmente (recência por empresa, identificação da empresa); não homologada |
+| ME-05 | Pendente |
+| ME-06 | Pendente; autorização operacional separada |
+
+### Resumo de progresso (ME-02 a ME-04)
+
+**Decisões técnicas (reversíveis, registradas):**
+- Formato da atualização parcial: um snapshot v3 consolidado contendo só as empresas íntegras; o contrato v3 não mudou. A semântica por empresa fica no importador (`import_company_snapshot`), ativada apenas quando o receptor tem escopo próprio (`--empresas` ou `IBD_IMPORT_COMPANIES`). Sem esse escopo, vale a substituição integral legada (AC-01).
+- Migração do SQLite: aditiva. Tabela `company_state` (data de geração e de importação por empresa), criada sob demanda; bancos legados herdam a data do snapshot atual. Não há migração destrutiva; versões antigas do código ignoram a tabela.
+- Dupla leitura por empresa (`per_company`): empresa divergente ou ausente em uma passada é excluída; só é inconclusivo se nenhuma empresa for consistente. Empresas que falham em ambas as passadas aparecem como `omitidas`.
+- Regressão temporal por empresa: snapshot mais antigo é ignorado (`superseded`); mesma data com conteúdo diferente rejeita o snapshot inteiro (`company_content_conflict`); mesma data e conteúdo é idempotente.
+- Escopo no receptor: empresa fora do escopo rejeita o snapshot sem mutação (`company_out_of_scope`).
+- Código de saída de `sync_operacional_windows.py --empresas`: 0 todas publicadas, 3 publicação parcial, 2 inconclusivo. Sem `--empresas`, o comportamento legado (empresa 6, saída 0/2) não mudou.
+- Interface: recência calculada pela empresa selecionada ou, no agregado, pela menos atualizada das autorizadas; tabela "Atualização por empresa" só com mais de uma empresa. Estado vazio válido ("sem funcionários") distinto de desatualizado. Falha específica por empresa não é exibida no painel: o receptor não registra essa informação de forma confiável (RF-17). O diagnóstico de falha por empresa fica no log do sincronizador (`empresas_publicadas`/`empresas_omitidas`).
+- Seleção inicial: sem seleção automática; o comportamento existente foi mantido (ASOs exigem empresa explícita).
+- Hash SHA-256 do supervisor (LF): `8a3554250238bbb98b1b08a0dd64dc096393a82ec3ebbe509e591bd8ab4f3f35`. Nenhum manifesto do repositório impõe o hash anterior; o valor citado em `docs/projeto/DECISOES.md` (D216-07) já divergia do baseline `c26fef7` e não foi alterado.
+
+**Testes (sintéticos, Windows, execução local):** `tests/test_me02_sync_import.py` (19), `tests/test_me03_me04_web.py` (7). Regressão completa: 3157 aprovados, 129 ignorados (específicos de POSIX/Docker/plataforma), 0 falhas.
+
+**Limitações:** nada foi exercido contra SQL Anywhere, VPS ou HTTPS reais; o receiver HTTPS não foi alterado (já valida o escopo por credencial); homologação ponta a ponta é a ME-05. O receptor em produção precisa ser configurado com o escopo para ativar a importação por empresa.
+
+## 9. Decisões ainda não fechadas
+
+Formato interno da atualização parcial (snapshot individual ou consolidado compatível com v3), necessidade de migração do painel, lista real de empresas e usuários, política de seleção inicial quando houver múltiplas empresas e estratégia de expansão. O agente pode escolher defaults reversíveis de interface, mas deve registrar a escolha. Mudanças de contrato, escopo real e migrações com impacto operacional exigem aprovação. Este documento consolida os requisitos discutidos e acrescenta critérios de aceite propostos; não certifica o código nem autoriza operações reais.

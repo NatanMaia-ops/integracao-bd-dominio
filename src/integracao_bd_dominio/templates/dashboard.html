@@ -31,6 +31,7 @@
   </div>
   <button class="btn btn-primary" type="submit">{{ icon('filter', 'app-icon app-icon-sm') }} Aplicar</button>
   <span class="hint">Empresas e férias são consolidadas; indicadores de ASO dependem da empresa selecionada.</span>
+  {% if company_name %}<span class="hint" data-testid="selected-company">Empresa selecionada: <strong>{{ company_name }}</strong></span>{% endif %}
 </form>
 {% endif %}
 
@@ -77,6 +78,30 @@
   </a>
   {% endif %}
 </section>
+
+{% if company_status %}
+<section class="surface" aria-label="Última atualização válida por empresa">
+  <div class="section-heading">
+    <h2>{{ icon('clock') }} Atualização por empresa</h2>
+    <span class="count-pill">{{ company_status|length }} empresas</span>
+  </div>
+  <div class="table-responsive" tabindex="0" role="region" aria-label="Atualização por empresa, com rolagem horizontal">
+    <table class="table report-table">
+      <thead><tr><th>Empresa</th><th>Última atualização válida</th><th>Estado</th></tr></thead>
+      <tbody>
+        {% for row in company_status %}
+        <tr>
+          <td><span class="cell-strong">{{ row.name }}</span></td>
+          <td>{{ row.last_valid }}</td>
+          <td>{{ row.state }}{% if row.empty %} · sem funcionários no estado válido{% endif %}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  <p class="hint">Empresas sem atualização recente mantêm os últimos dados válidos; a data acima não avança até uma nova importação válida da empresa.</p>
+</section>
+{% endif %}
 
 {% if 'asos' in request.state.allowed_modules and company is not none %}
   {% set aso_alert_total = (metrics.overdue or 0) + (metrics.upcoming or 0) %}

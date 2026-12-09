@@ -7,6 +7,7 @@ import sqlite3
 import stat
 import time
 from collections import deque
+from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from datetime import date as DateValue
 from ipaddress import ip_address
@@ -41,6 +42,7 @@ from integracao_bd_dominio.pdf_reports import render_report
 from integracao_bd_dominio.provenance import (
     aso_readiness_text,
     SourceKind,
+    Freshness,
     freshness_text,
     parse_declaration,
     provenance_text,
@@ -493,9 +495,24 @@ def create_app(source: ReportSource | None = None) -> FastAPI:
     def report_source(request):
         return request.state.report_source
 
-    def page_meta(request):
-        current = report_source(request)
+    def metadata_for(request, company=None):
+        """Recência da empresa selecionada (ou da menos atualizada das autorizadas)."""
         metadata = request.state.report_metadata
+        pinned = getattr(request.state, "admin_company_source", None)
+        if not isinstance(pinned, StoredSource):
+            return metadata
+        allowed = [item["id"] for item in request.state.report_source.companies()]
+        scoped = pinned.company_metadata([company] if company in allowed else allowed)
+        if scoped is None:
+            return metadata
+        failure = metadata.snapshot.local_import_failure_at if metadata.snapshot else None
+        scoped = replace(scoped, local_import_failure_at=failure)
+        return resolve_metadata(source_kind, scoped, declaration, now=metadata.evaluated_at,
+                                future_seconds=future_seconds, max_age_hours=update_age)
+
+    def page_meta(request, company=None):
+        current = report_source(request)
+        metadata = metadata_for(request, company)
         snapshot = metadata.snapshot
         def display_timestamp(value):
             return value.strftime('%d/%m/%Y %H:%M:%S UTC%z') if value is not None else timestamp_text(None)
@@ -786,6 +803,21 @@ def create_app(source: ReportSource | None = None) -> FastAPI:
                 return HTMLResponse("Não foi possível aplicar a alteração", status_code=503)
             return RedirectResponse("/admin/users?updated=1", status_code=303)
 
+    def _company_status(request, companies):
+        """Estado por empresa: atualização válida mais recente; vazio válido distinto de desatualizado."""
+        pinned = request.state.admin_company_source
+        if not isinstance(pinned, StoredSource):
+            return []
+        rows = []
+        for row in pinned.company_status_rows([item["id"] for item in companies]):
+            meta = metadata_for(request, row["id"])
+            state = {Freshness.CURRENT: "Atualizado", Freshness.STALE: "Desatualizado"}.get(
+                meta.freshness, freshness_text(meta.freshness))
+            rows.append({**row, "state": state, "stale": meta.freshness is not Freshness.CURRENT,
+                         "empty": row["employees"] == 0,
+                         "last_valid": datetime.fromisoformat(row["imported_at"]).strftime("%d/%m/%Y %H:%M:%S UTC%z")})
+        return rows
+
     @app.get("/", response_class=HTMLResponse)
     def dashboard(request: Request, company: OptionalCompanyFilter = None, view: OptionalTextFilter = None):
         if len(request.query_params.getlist('company')) > 1 or len(request.query_params.getlist('view')) > 1:
@@ -799,6 +831,8 @@ def create_app(source: ReportSource | None = None) -> FastAPI:
         metrics = {}
         companies = current.companies() if request.state.allowed_modules else []
         selected = company if company in {item['id'] for item in companies} else None
+        selected_name = next((item["name"] for item in companies if item["id"] == selected), None)
+        company_status = _company_status(request, companies) if len(companies) > 1 else []
         if request.state.allowed_modules:
             metrics["companies"] = len(current.companies())
         if "vacations" in request.state.allowed_modules:
@@ -809,7 +843,8 @@ def create_app(source: ReportSource | None = None) -> FastAPI:
         return templates.TemplateResponse(
             request,
             "dashboard.html",
-            {"metrics": metrics, "meta": page_meta(request), "companies": companies, "company": selected, "aso_view": aso_view},
+            {"metrics": metrics, "meta": page_meta(request, selected), "companies": companies, "company": selected,
+             "company_name": selected_name, "company_status": company_status, "aso_view": aso_view},
         )
 
     @app.get("/vacations", response_class=HTMLResponse)
@@ -838,7 +873,7 @@ def create_app(source: ReportSource | None = None) -> FastAPI:
                 "status": status,
                 "reference_date": reference_date,
                 "effective_reference_date": ref_date,
-                "meta": page_meta(request),
+                "meta": page_meta(request, company),
             },
         )
 
@@ -897,7 +932,7 @@ def create_app(source: ReportSource | None = None) -> FastAPI:
                 "expiration_from": expiration_from,
                 "expiration_to": expiration_to,
                 "aso_view": aso_view,
-                "meta": page_meta(request),
+                "meta": page_meta(request, company),
             },
         )
 
@@ -918,7 +953,7 @@ def create_app(source: ReportSource | None = None) -> FastAPI:
                 kind,
                 rows,
                 generated_at=request.state.report_metadata.evaluated_at,
-                metadata=request.state.report_metadata,
+                metadata=metadata_for(request, company),
                 unknown_employee_count=_unknown_employee_count(
                     current, company=company
                 ),
