@@ -1,10 +1,7 @@
 name: Build and Publish GHCR
 
 on:
-  workflow_run:
-    workflows: ["CI"]
-    types:
-      - completed
+  push:
     branches:
       - integration/devops-baseline
       - main
@@ -13,7 +10,7 @@ on:
 permissions: {}
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.workflow_run.head_branch || github.ref_name }}
+  group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -21,39 +18,15 @@ jobs:
     name: Build, Smoke & Publish (linux/amd64)
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    if: >-
-      github.event_name == 'workflow_dispatch' ||
-      (github.event.workflow_run.event == 'push' && github.event.workflow_run.conclusion == 'success')
     permissions:
       contents: read
+      actions: read
       packages: write
       id-token: write
 
     steps:
-      - name: Determine target SHA
-        id: target
-        run: |
-          if [ "${{ github.event_name }}" = "workflow_run" ]; then
-            echo "sha=${{ github.event.workflow_run.head_sha }}" >> "$GITHUB_OUTPUT"
-          else
-            echo "sha=${{ github.sha }}" >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: Verify mandatory CI passed for target SHA
-        if: github.event_name == 'workflow_dispatch'
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          status=$(gh api "repos/${{ github.repository }}/actions/workflows/ci.yml/runs?head_sha=${{ steps.target.outputs.sha }}&per_page=10" --jq '[.workflow_runs[] | select(.conclusion == "success")] | length')
-          if [ "$status" -lt 1 ]; then
-            echo "ERROR: Mandatory CI workflow has not passed for SHA ${{ steps.target.outputs.sha }}"
-            exit 1
-          fi
-
-      - name: Checkout exact tested SHA
+      - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ steps.target.outputs.sha }}
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
@@ -66,14 +39,14 @@ jobs:
           platforms: linux/amd64
           load: true
           push: false
-          tags: ibd-ci-smoke:sha-${{ steps.target.outputs.sha }}
+          tags: ibd-ci-smoke:sha-${{ github.sha }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
       - name: Run synthetic smoke tests on built image
         run: |
           set -euo pipefail
-          IMAGE="ibd-ci-smoke:sha-${{ steps.target.outputs.sha }}"
+          IMAGE="ibd-ci-smoke:sha-${{ github.sha }}"
 
           # 1. Verify non-privileged A1 UIDs/GIDs and absence of sensitive/test files
           docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
@@ -127,6 +100,27 @@ jobs:
             sleep 1
           done
 
+      - name: Wait for mandatory CI approval for this SHA
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          for i in $(seq 1 60); do
+            conclusion=$(gh api "repos/${{ github.repository }}/actions/runs?head_sha=${{ github.sha }}&per_page=20" \
+              --jq '[.workflow_runs[] | select(.name == "CI" and .status == "completed")][0].conclusion // ""')
+            if [ "$conclusion" = "success" ]; then
+              echo "CI_GATE=PASS (sha=${{ github.sha }})"
+              exit 0
+            elif [ -n "$conclusion" ]; then
+              echo "CI_GATE=FAIL (conclusion=$conclusion, sha=${{ github.sha }})"
+              exit 1
+            fi
+            echo "Waiting for CI completion on ${{ github.sha }} ($i/60)..."
+            sleep 15
+          done
+          echo "CI_GATE=TIMEOUT (sha=${{ github.sha }})"
+          exit 1
+
       - name: Log in to GitHub Container Registry
         uses: docker/login-action@8aa5831fb8d48f7ddde61ae58019f55019f550 # v4.8.0
         with:
@@ -140,10 +134,10 @@ jobs:
         with:
           images: ghcr.io/natanmaia-ops/integracao-bd-dominio
           tags: |
-            type=raw,value=sha-${{ steps.target.outputs.sha }}
+            type=raw,value=sha-${{ github.sha }}
           labels: |
             org.opencontainers.image.source=https://github.com/NatanMaia-ops/integracao-bd-dominio
-            org.opencontainers.image.revision=${{ steps.target.outputs.sha }}
+            org.opencontainers.image.revision=${{ github.sha }}
 
       - name: Build and push image to GHCR with SBOM and provenance
         id: push
@@ -163,6 +157,6 @@ jobs:
       - name: Verify published image is recoverable by digest and print summary
         run: |
           DIGEST="${{ steps.push.outputs.digest }}"
-          echo "PUBLISHED_IMAGE=ghcr.io/natanmaia-ops/integracao-bd-dominio:sha-${{ steps.target.outputs.sha }}"
+          echo "PUBLISHED_IMAGE=ghcr.io/natanmaia-ops/integracao-bd-dominio:sha-${{ github.sha }}"
           echo "PUBLISHED_DIGEST=$DIGEST"
           docker buildx imagetools inspect "ghcr.io/natanmaia-ops/integracao-bd-dominio@${DIGEST}"
