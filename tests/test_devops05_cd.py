@@ -58,8 +58,15 @@ def test_cd_ctl_enforces_lock_digest_and_db_compatibility():
     ctl = CD_CTL.read_text(encoding="utf-8")
     assert "flock -n" in ctl
     assert "^sha256:[0-9a-f]{64}$" in ctl
-    assert "verify_deployed_staging.py" in ctl
-    assert "PRAGMA user_version" in ctl
-    assert "PRAGMA quick_check" in ctl
+    assert 'readonly PROJECT="sped-c170-fixer_ibd-staging"' in ctl
+    assert 'readonly TRUSTED_DIR="/usr/local/lib/ibd-staging-cd"' in ctl
+    assert "source " not in ctl
+    assert "st.st_uid != 0" in ctl and "0o600" in ctl
+    assert '[ "$#" -eq 1 ]' in ctl and '[ "$#" -eq 0 ]' in ctl
+    assert "IngestionState" in ctl and "IdentityStore" in ctl and "snapshots.load_snapshot" in ctl
     assert "down -v" not in ctl
     assert "docker.sock" not in ctl
+
+    build_wf = (ROOT / ".github" / "workflows" / "build-ghcr.yml").read_text(encoding="utf-8")
+    assert "uses: ./.github/workflows/deploy-staging.yml" in build_wf
+    assert "STAGING_CD_ENABLED" in build_wf

@@ -1,13 +1,12 @@
 name: Deploy Staging (Easypanel)
 
 on:
-  workflow_run:
-    workflows:
-      - Build and Publish GHCR
-    types:
-      - completed
-    branches:
-      - integration/devops-baseline
+  workflow_call:
+    inputs:
+      target_sha:
+        description: "Commit SHA aprovado pelo CI e Build and Publish GHCR"
+        type: string
+        required: true
   workflow_dispatch:
     inputs:
       action:
@@ -39,10 +38,6 @@ jobs:
     name: Deploy & Verify Staging (ibd-staging)
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    if: >-
-      github.event_name == 'workflow_dispatch' ||
-      (github.event.workflow_run.conclusion == 'success' &&
-       github.event.workflow_run.head_branch == 'integration/devops-baseline')
     environment: staging
     permissions:
       contents: write
@@ -69,7 +64,6 @@ jobs:
           INPUT_ACTION: ${{ inputs.action || 'deploy' }}
           INPUT_SHA: ${{ inputs.target_sha || '' }}
           INPUT_ROLLBACK_DIGEST: ${{ inputs.rollback_digest || '' }}
-          RUN_SHA: ${{ github.event.workflow_run.head_sha || '' }}
         run: |
           set -euo pipefail
           PREV_STABLE=$(python3 scripts/devops/cd_staging.py read-stable)
@@ -87,7 +81,7 @@ jobs:
             exit 0
           fi
 
-          TARGET_SHA="${RUN_SHA:-${INPUT_SHA:-${{ github.sha }}}}"
+          TARGET_SHA="${INPUT_SHA:-${{ github.sha }}}"
           if [[ ! "$TARGET_SHA" =~ ^[0-9a-f]{40}$ ]]; then
             echo "ERRO: SHA completo (40 hex) obrigatório para deploy: $TARGET_SHA" >&2
             exit 1
@@ -207,7 +201,7 @@ jobs:
           ssh -i ~/.ssh/staging_ci_key -p "$SSH_PORT" \
             -o BatchMode=yes -o StrictHostKeyChecking=yes \
             "${SSH_USER}@${SSH_HOST}" \
-            "sudo /usr/local/sbin/ibd-staging-cd-ctl verify-db"
+            "sudo /usr/local/sbin/ibd-staging-cd-ctl verify-db ${PREV_STABLE}"
 
           git pull --rebase origin integration/devops-baseline
           python3 scripts/devops/cd_staging.py update-digest --digest "$PREV_STABLE"

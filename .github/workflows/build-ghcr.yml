@@ -155,3 +155,15 @@ jobs:
           docker pull "$PUBLISHED_REF"
           uv run --no-sync python scripts/devops/smoke_a1_compose.py --image "$PUBLISHED_REF"
           echo "PUBLISHED_ARTIFACT_HOMOLOGATION=PASS ($PUBLISHED_REF)"
+
+  deploy-staging:
+    name: Trigger Staging CD (integration/devops-baseline)
+    needs: build-and-publish
+    if: >-
+      github.ref == 'refs/heads/integration/devops-baseline' &&
+      github.event_name != 'pull_request' &&
+      vars.STAGING_CD_ENABLED == 'true'
+    uses: ./.github/workflows/deploy-staging.yml
+    with:
+      target_sha: ${{ github.sha }}
+    secrets: inherit
