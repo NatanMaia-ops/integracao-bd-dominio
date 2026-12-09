@@ -1,0 +1,9 @@
+{
+  "image_repo": "ghcr.io/natanmaia-ops/integracao-bd-dominio",
+  "digest": "sha256:d5e40da7b8e0435356db7a61cfd1e8ad1bf4f101cc6ee673a02695313af71636",
+  "commit_sha": "5ccb283",
+  "schema_compatibility": {
+    "ingestion_user_version": 3
+  },
+  "note": "Baseline homologada na VPS em DEVOPS-04 (DEPLOYED_STAGING_HOMOLOGATION=PASS)"
+}
