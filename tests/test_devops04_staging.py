@@ -87,6 +87,10 @@ def test_easypanel_compose_consolidates_a1_controls_isolation_and_digest():
     assert "com.ibd.project: ibd-staging" in ep_text
     assert "ports:" not in ep_text
     assert "easypanel" not in ep_text.lower().split("services:", 1)[1]  # no easypanel network in compose spec
+    assert ":?" not in ep_text, "compose.easypanel.yml must not require external env vars"
+    assert "source: /etc/ibd-staging/session_secret" in ep_text
+    assert "- 127.0.0.1\n" in ep_text
+    assert 'IBD_ALLOW_SNAPSHOT_V3: "yes"' in ep_text
     assert "networks:\n  proxy:\n    name: ${IBD_PROXY_NETWORK:-ibd-staging-proxy}\n    internal: true" in ep_text
     assert "ghcr.io/natanmaia-ops/integracao-bd-dominio@sha256:" in ep_text
 

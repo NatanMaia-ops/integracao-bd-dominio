@@ -38,7 +38,7 @@ services:
       IBD_HTTPS_RECEIPTS_DIR: /receipts
       IBD_HTTPS_IMPORTER_UID: "10002"
       IBD_INGESTION_MAX_RECORDS: ${IBD_INGESTION_MAX_RECORDS:-100000}
-      IBD_ALLOW_SNAPSHOT_V3: ${IBD_ALLOW_SNAPSHOT_V3:-no}
+      IBD_ALLOW_SNAPSHOT_V3: "yes"
     volumes:
       - type: volume
         source: inbox
@@ -96,14 +96,14 @@ services:
       - --no-access-log
       - --proxy-headers
       - --forwarded-allow-ips
-      - 127.0.0.1,${IBD_TRUSTED_PROXY_IP:?set a reviewed proxy IP}
+      - 127.0.0.1
     environment:
       IBD_WEB_ENV: production
       IBD_WEB_DATA_MODE: persistent
       IBD_WEB_AUTH_MODE: individual
       IBD_IDENTITY_SQLITE_PATH: /identity/identity.sqlite3
       IBD_SQLITE_PATH: /panel/painel.sqlite3
-      IBD_ALLOW_SNAPSHOT_V3: ${IBD_ALLOW_SNAPSHOT_V3:-no}
+      IBD_ALLOW_SNAPSHOT_V3: "yes"
       IBD_WEB_SESSION_SECRET_FILE: /run/secrets/session_secret
     volumes:
       - type: volume
@@ -114,7 +114,7 @@ services:
         source: identity
         target: /identity
       - type: bind
-        source: ${IBD_SESSION_SECRET_FILE:?set a protected secret file}
+        source: /etc/ibd-staging/session_secret
         target: /run/secrets/session_secret
         read_only: true
     networks:
@@ -158,7 +158,7 @@ services:
       IBD_RECEIVER_CUSTODY_DIR: /custody
       IBD_CUSTODY_RECEIPTS_DIR: /receipts
       IBD_SQLITE_READ_GID: "10001"
-      IBD_ALLOW_SNAPSHOT_V3: ${IBD_ALLOW_SNAPSHOT_V3:-no}
+      IBD_ALLOW_SNAPSHOT_V3: "yes"
     volumes:
       - type: volume
         source: receiver
@@ -281,7 +281,7 @@ services:
       IBD_RECEIVER_STATE_DIR: /receiver/control
       IBD_RECEIVER_CUSTODY_DIR: /custody
       IBD_SQLITE_READ_GID: "10001"
-      IBD_ALLOW_SNAPSHOT_V3: ${IBD_ALLOW_SNAPSHOT_V3:-no}
+      IBD_ALLOW_SNAPSHOT_V3: "yes"
     volumes:
       - type: volume
         source: receiver

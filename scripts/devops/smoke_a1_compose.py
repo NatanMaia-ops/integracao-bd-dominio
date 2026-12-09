@@ -391,6 +391,9 @@ def main() -> int:
         }
         env_file.write_text("\n".join(f"{k}={v}" for k, v in env_values.items()) + "\n", encoding="utf-8")
 
+        compose_text = compose_file.read_text(encoding="utf-8")
+        uses_external_resources = '"external":true' in compose_text or '"external": true' in compose_text or "external: true" in compose_text
+
         compose_base = [
             "compose",
             "-p",
@@ -400,9 +403,21 @@ def main() -> int:
             "-f",
             str(compose_file),
         ]
-
-        compose_text = compose_file.read_text(encoding="utf-8")
-        uses_external_resources = '"external":true' in compose_text or '"external": true' in compose_text or "external: true" in compose_text
+        if "/etc/ibd-staging/session_secret" in compose_text:
+            # Validar antes que compose config funciona sem --env-file e sem variáveis externas
+            run_cmd(
+                docker,
+                ["compose", "-f", str(compose_file), "--profile", "importer", "--profile", "maintenance", "config", "--quiet"],
+                label="validate standalone compose config without env-file",
+            )
+            print("STANDALONE_COMPOSE_CONFIG=PASS", flush=True)
+            smoke_override = temp / "smoke-bind.override.yml"
+            smoke_override.write_text(
+                f"services:\n  web:\n    volumes:\n"
+                f"      - type: bind\n        source: {session_file}\n        target: /run/secrets/session_secret\n        read_only: true\n",
+                encoding="utf-8",
+            )
+            compose_base.extend(["-f", str(smoke_override)])
 
         try:
             if uses_external_resources:
