@@ -50,7 +50,7 @@ def receiver(tmp_path, monkeypatch):
             )
             monkeypatch.setattr(os, "getgroups", lambda: [*real_groups, shared_gid])
 
-            resolved_inbox = inbox.resolve()
+            resolved_inbox = os.path.abspath(os.fspath(inbox))
             real_path_stat = Path.stat
             real_path_lstat = Path.lstat
             real_os_lstat = os.lstat
@@ -67,12 +67,12 @@ def receiver(tmp_path, monkeypatch):
 
             def _wrap_stat(path_obj, stat_res):
                 try:
-                    resolved = Path(path_obj).resolve()
-                except OSError:
+                    resolved = os.path.abspath(os.fspath(path_obj))
+                except (OSError, TypeError):
                     return stat_res
                 if resolved == resolved_inbox:
                     return _OwnedStat(stat_res, os.getuid(), shared_gid)
-                if resolved_inbox in resolved.parents:
+                if resolved.startswith(resolved_inbox + os.sep):
                     return _OwnedStat(stat_res, sender_uid, shared_gid)
                 return stat_res
 
