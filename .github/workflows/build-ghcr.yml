@@ -5,6 +5,7 @@ on:
     branches:
       - integration/devops-baseline
       - main
+      - feature/multiempresa
   workflow_dispatch:
 
 concurrency:

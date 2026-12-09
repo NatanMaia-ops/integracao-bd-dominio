@@ -5,6 +5,7 @@ on:
     branches:
       - integration/devops-baseline
       - main
+      - feature/multiempresa
   pull_request:
     branches:
       - main
