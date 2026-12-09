@@ -7,6 +7,16 @@ on:
         description: "Commit SHA aprovado pelo CI e Build and Publish GHCR"
         type: string
         required: true
+      action:
+        description: "Operação de staging"
+        type: string
+        required: false
+        default: "deploy"
+      rollback_digest:
+        description: "Digest para rollback"
+        type: string
+        required: false
+        default: ""
   workflow_dispatch:
     inputs:
       action:
@@ -26,8 +36,6 @@ on:
         type: string
         required: false
         default: ""
-
-permissions: {}
 
 concurrency:
   group: deploy-staging

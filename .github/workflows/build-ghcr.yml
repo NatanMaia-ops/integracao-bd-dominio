@@ -7,8 +7,6 @@ on:
       - main
   workflow_dispatch:
 
-permissions: {}
-
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
@@ -159,6 +157,10 @@ jobs:
   deploy-staging:
     name: Trigger Staging CD (integration/devops-baseline)
     needs: build-and-publish
+    permissions:
+      contents: write
+      actions: read
+      packages: read
     if: >-
       github.ref == 'refs/heads/integration/devops-baseline' &&
       github.event_name != 'pull_request' &&
