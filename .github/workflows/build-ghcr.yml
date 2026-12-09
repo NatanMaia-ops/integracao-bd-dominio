@@ -43,7 +43,18 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
-      - name: Run synthetic smoke tests on built image
+      - name: Set up uv and Python 3.12 for smoke runner
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.12.16"
+          python-version: "3.12.14"
+          enable-cache: true
+          cache-dependency-glob: "uv.lock"
+
+      - name: Install locked smoke dependencies
+        run: uv sync --locked --no-install-project --no-dev --group dev
+
+      - name: Run synthetic A1 operational smoke test on local image
         run: |
           set -euo pipefail
           IMAGE="ibd-ci-smoke:sha-${{ github.sha }}"
@@ -75,32 +86,8 @@ jobs:
           print('IMAGE_CONTRACT_SMOKE=PASS')
           "
 
-          # 2. Verify web runtime starts read-only in demo mode and answers /health over forwarded HTTPS
-          SMOKE_PASS=$(python3 -c "import secrets; print(secrets.token_urlsafe(18))")
-          SMOKE_SECRET=$(python3 -c "import secrets; print(secrets.token_urlsafe(32))")
-          SMOKE_CID=$(docker run -d --network none --read-only \
-            --tmpfs /tmp:rw,noexec,nosuid,size=64m \
-            --cap-drop ALL --security-opt no-new-privileges \
-            -e IBD_WEB_ENV=production \
-            -e IBD_WEB_DATA_MODE=demo \
-            -e IBD_WEB_USER=smoke_user \
-            -e "IBD_WEB_PASSWORD=$SMOKE_PASS" \
-            -e "IBD_WEB_SESSION_SECRET=$SMOKE_SECRET" \
-            -e FORWARDED_ALLOW_IPS=127.0.0.1 \
-            "$IMAGE" \
-            python -m uvicorn integracao_bd_dominio.web:get_app --factory --host 127.0.0.1 --port 8000 --no-access-log --proxy-headers)
-          trap 'docker rm -f "$SMOKE_CID" >/dev/null 2>&1 || true' EXIT
-
-          for i in $(seq 1 20); do
-            if docker exec "$SMOKE_CID" python -c "import json,urllib.request; r=urllib.request.Request('http://127.0.0.1:8000/health',headers={'X-Forwarded-Proto':'https'}); d=json.load(urllib.request.urlopen(r,timeout=2)); assert d=={'status':'ok','mode':'demo'}, d; print('HEALTH_SMOKE=PASS')"; then
-              break
-            fi
-            if [ "$i" -eq 20 ]; then
-              docker logs "$SMOKE_CID" || true
-              exit 1
-            fi
-            sleep 1
-          done
+          # 2. Verify full A1 operational flow (receiver + importer + web + maintenance) via deploy/i25/compose.json
+          uv run --no-sync python scripts/devops/smoke_a1_compose.py --image "$IMAGE"
 
       - name: Wait for mandatory CI approval for this SHA
         env:
@@ -156,9 +143,14 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
-      - name: Verify published image is recoverable by digest and print summary
+      - name: Verify published GHCR digest matches homologated A1 runtime
         run: |
+          set -euo pipefail
           DIGEST="${{ steps.push.outputs.digest }}"
+          PUBLISHED_REF="ghcr.io/natanmaia-ops/integracao-bd-dominio@${DIGEST}"
           echo "PUBLISHED_IMAGE=ghcr.io/natanmaia-ops/integracao-bd-dominio:sha-${{ github.sha }}"
           echo "PUBLISHED_DIGEST=$DIGEST"
-          docker buildx imagetools inspect "ghcr.io/natanmaia-ops/integracao-bd-dominio@${DIGEST}"
+          docker buildx imagetools inspect "$PUBLISHED_REF"
+          docker pull "$PUBLISHED_REF"
+          uv run --no-sync python scripts/devops/smoke_a1_compose.py --image "$PUBLISHED_REF"
+          echo "PUBLISHED_ARTIFACT_HOMOLOGATION=PASS ($PUBLISHED_REF)"
