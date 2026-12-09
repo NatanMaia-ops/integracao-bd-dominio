@@ -146,19 +146,29 @@ class StoredSource:
         snapshot = self._snapshot()
 
         def build():
-            total, unknown = {}, {}
+            total, unknown, invalid = {}, {}, set()
             for row in snapshot["employees"] if snapshot else ():
                 code = row["codi_emp"]
                 total[code] = total.get(code, 0) + 1
-                if functional_status(row["situacao_funcional"]) == "desconhecida":
-                    unknown[code] = unknown.get(code, 0) + 1
-            return total, unknown
+                try:
+                    if functional_status(row["situacao_funcional"]) == "desconhecida":
+                        unknown[code] = unknown.get(code, 0) + 1
+                except ValueError:
+                    invalid.add(code)  # a falha fica confinada à empresa; só quem a consultar a recebe
+            return total, unknown, invalid
 
         return self._derived("counts", build)
 
-    def unknown_employee_counts(self):
-        """Mapa empresa -> funcionários de situação desconhecida (ausente = 0)."""
-        return dict(self._employee_counts()[1])
+    def unknown_employee_counts(self, companies=None):
+        """Mapa empresa -> funcionários de situação desconhecida (ausente = 0).
+
+        Falha fechada (ValueError) somente se uma das empresas pedidas (todas, sem filtro)
+        tiver situação funcional inválida: o isolamento de falhas é o da varredura por empresa.
+        """
+        _, unknown, invalid = self._employee_counts()
+        if invalid & (set(companies) if companies is not None else invalid):
+            raise ValueError("Situação funcional não validada")
+        return dict(unknown)
 
     def company_metadata(self, companies):
         """Metadados da empresa menos recente entre as indicadas; None sem estado por empresa confiável."""
@@ -194,7 +204,7 @@ class StoredSource:
         return snapshot["imported_at"] if snapshot else None
 
     def unknown_employee_count(self, *, company=None):
-        unknown = self._employee_counts()[1]
+        unknown = self.unknown_employee_counts(None if company is None else (company,))
         return sum(unknown.values()) if company is None else unknown.get(company, 0)
 
     def update_state(self):
