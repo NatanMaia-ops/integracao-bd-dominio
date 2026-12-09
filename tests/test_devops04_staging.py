@@ -8,6 +8,7 @@ ROOT = Path(__file__).resolve().parents[1]
 COMPOSE_BASE = ROOT / "deploy" / "i25" / "compose.json"
 STAGING_DIR = ROOT / "deploy" / "staging"
 STAGING_OVERRIDE = STAGING_DIR / "compose.staging.yml"
+STAGING_EASYPANEL = STAGING_DIR / "compose.easypanel.yml"
 STAGING_ENV = STAGING_DIR / "staging.env.example"
 STAGING_CTL = STAGING_DIR / "ibd-staging-ctl.sh"
 
@@ -77,3 +78,30 @@ def test_staging_ctl_enforces_isolation_and_no_docker_socket_exposure():
     assert "down -v" not in ctl
     assert "docker.sock" not in ctl
     assert "usermod" not in ctl
+
+
+def test_easypanel_compose_consolidates_a1_controls_isolation_and_digest():
+    base = json.loads(COMPOSE_BASE.read_text(encoding="utf-8"))
+    ep_text = STAGING_EASYPANEL.read_text(encoding="utf-8")
+
+    assert "name: ibd-staging" in ep_text
+    assert "ports:" not in ep_text
+    assert "easypanel" not in ep_text.lower().split("services:", 1)[1]  # no easypanel network in compose spec
+    assert "networks:\n  proxy:\n    name: ${IBD_PROXY_NETWORK:-ibd-staging-proxy}\n    internal: true" in ep_text
+    assert "ghcr.io/natanmaia-ops/integracao-bd-dominio@sha256:" in ep_text
+
+    # Every service from deploy/i25/compose.json must exist with A1 security controls and resource limits
+    for svc, spec in base["services"].items():
+        assert f"  {svc}:" in ep_text, f"missing service {svc} in compose.easypanel.yml"
+        assert f'user: "{spec["user"]}"' in ep_text
+    assert ep_text.count("read_only: true") >= len(base["services"])
+    assert ep_text.count("no-new-privileges:true") >= len(base["services"])
+    assert ep_text.count("mem_limit:") >= len(base["services"])
+    assert ep_text.count("cpus:") >= len(base["services"])
+    assert ep_text.count("pids_limit:") >= len(base["services"])
+    assert "profiles:\n      - importer" in ep_text
+    assert "profiles:\n      - maintenance" in ep_text
+
+    # All declared staging volumes must default to ibd-staging-* and not reuse production
+    for vol_name in base["volumes"]:
+        assert re.search(rf"  {re.escape(vol_name)}:\n    name: \$\{{[A-Z0-9_]+:-ibd-staging-{re.escape(vol_name)}\}}", ep_text)

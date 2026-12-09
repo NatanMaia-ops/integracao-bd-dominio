@@ -86,8 +86,9 @@ jobs:
           print('IMAGE_CONTRACT_SMOKE=PASS')
           "
 
-          # 2. Verify full A1 operational flow (receiver + importer + web + maintenance) via deploy/i25/compose.json
+          # 2. Verify full A1 operational flow (receiver + importer + web + maintenance) via deploy/i25/compose.json and Easypanel compose
           uv run --no-sync python scripts/devops/smoke_a1_compose.py --image "$IMAGE"
+          uv run --no-sync python scripts/devops/smoke_a1_compose.py --image "$IMAGE" --compose-file deploy/staging/compose.easypanel.yml
 
       - name: Wait for mandatory CI approval for this SHA
         env:

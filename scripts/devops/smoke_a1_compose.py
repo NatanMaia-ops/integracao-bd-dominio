@@ -330,9 +330,19 @@ def wait_healthy(docker: str, container_id: str, label: str, timeout_s: int = 60
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Smoke test operacional A1 para deploy/i25/compose.json")
+    parser = argparse.ArgumentParser(description="Smoke test operacional A1 para Compose")
     parser.add_argument("--image", required=True, help="Referência da imagem Docker a homologar")
+    parser.add_argument(
+        "--compose-file",
+        default=str(COMPOSE_FILE),
+        help="Caminho do arquivo Compose a validar (default: deploy/i25/compose.json)",
+    )
     args = parser.parse_args()
+    compose_file = Path(args.compose_file)
+    if not compose_file.is_absolute():
+        compose_file = ROOT / compose_file
+    if not compose_file.is_file():
+        raise RuntimeError(f"arquivo Compose não encontrado: {compose_file}")
 
     docker = shutil.which("docker")
     if not docker:
@@ -388,7 +398,7 @@ def main() -> int:
             "--env-file",
             str(env_file),
             "-f",
-            str(COMPOSE_FILE),
+            str(compose_file),
         ]
 
         try:

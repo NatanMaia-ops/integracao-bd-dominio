@@ -1,0 +1,342 @@
+# Arquivo Docker Compose único consolidado para staging no Easypanel v2.37.0 (BETA).
+# Serviço alvo: sped-c170-fixer / ibd-staging
+# Consolida deploy/i25/compose.json + deploy/staging/compose.staging.yml preservando
+# identidades A1, read-only, profiles, limites de recursos, isolamento e digest OCI.
+
+name: ibd-staging
+
+services:
+  https-receiver:
+    image: ${IBD_IMAGE:-ghcr.io/natanmaia-ops/integracao-bd-dominio@sha256:d5e40da7b8e0435356db7a61cfd1e8ad1bf4f101cc6ee673a02695313af71636}
+    restart: unless-stopped
+    user: "10003:10003"
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 64
+    mem_limit: 512m
+    cpus: 0.75
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=32m
+    command:
+      - python
+      - -m
+      - uvicorn
+      - integracao_bd_dominio.https_runtime:create_app
+      - --factory
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8001"
+      - --no-access-log
+      - --no-proxy-headers
+    environment:
+      IBD_HTTPS_RECEIVER_ENABLED: "yes"
+      IBD_HTTPS_CREDENTIAL_FILE: /run/secrets/machine.json
+      IBD_HTTPS_INGESTION_SQLITE: /ingestion/state.sqlite3
+      IBD_HTTPS_INBOX: /inbox
+      IBD_HTTPS_RECEIPTS_DIR: /receipts
+      IBD_HTTPS_IMPORTER_UID: "10002"
+      IBD_INGESTION_MAX_RECORDS: ${IBD_INGESTION_MAX_RECORDS:-100000}
+      IBD_ALLOW_SNAPSHOT_V3: ${IBD_ALLOW_SNAPSHOT_V3:-no}
+    volumes:
+      - type: volume
+        source: inbox
+        target: /inbox
+      - type: volume
+        source: ingestion
+        target: /ingestion
+      - type: volume
+        source: receipts
+        target: /receipts
+        read_only: true
+      - type: volume
+        source: machine-secret
+        target: /run/secrets
+        read_only: true
+    networks:
+      - proxy
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - import urllib.request; urllib.request.urlopen('http://127.0.0.1:8001/health',timeout=3)
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    labels:
+      com.ibd.environment: staging
+      com.ibd.project: ibd-staging
+
+  web:
+    image: ${IBD_IMAGE:-ghcr.io/natanmaia-ops/integracao-bd-dominio@sha256:d5e40da7b8e0435356db7a61cfd1e8ad1bf4f101cc6ee673a02695313af71636}
+    restart: unless-stopped
+    user: "10001:10001"
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 128
+    mem_limit: 512m
+    cpus: 0.75
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=32m
+    command:
+      - python
+      - -m
+      - uvicorn
+      - integracao_bd_dominio.web:create_app
+      - --factory
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8000"
+      - --no-access-log
+      - --proxy-headers
+      - --forwarded-allow-ips
+      - 127.0.0.1,${IBD_TRUSTED_PROXY_IP:?set a reviewed proxy IP}
+    environment:
+      IBD_WEB_ENV: production
+      IBD_WEB_DATA_MODE: persistent
+      IBD_WEB_AUTH_MODE: individual
+      IBD_IDENTITY_SQLITE_PATH: /identity/identity.sqlite3
+      IBD_SQLITE_PATH: /panel/painel.sqlite3
+      IBD_ALLOW_SNAPSHOT_V3: ${IBD_ALLOW_SNAPSHOT_V3:-no}
+      IBD_WEB_SESSION_SECRET_FILE: /run/secrets/session_secret
+    volumes:
+      - type: volume
+        source: panel
+        target: /panel
+        read_only: true
+      - type: volume
+        source: identity
+        target: /identity
+      - type: bind
+        source: ${IBD_SESSION_SECRET_FILE:?set a protected secret file}
+        target: /run/secrets/session_secret
+        read_only: true
+    networks:
+      - proxy
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - import urllib.request; urllib.request.urlopen(urllib.request.Request('http://127.0.0.1:8000/health',headers={'X-Forwarded-Proto':'https'}),timeout=3)
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    labels:
+      com.ibd.environment: staging
+      com.ibd.project: ibd-staging
+
+  importer:
+    image: ${IBD_IMAGE:-ghcr.io/natanmaia-ops/integracao-bd-dominio@sha256:d5e40da7b8e0435356db7a61cfd1e8ad1bf4f101cc6ee673a02695313af71636}
+    profiles:
+      - importer
+    user: "10002:10002"
+    group_add:
+      - "10001"
+      - "10003"
+    network_mode: none
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 64
+    mem_limit: 512m
+    cpus: 0.75
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=32m
+    environment:
+      IBD_INBOX_SENDER_UID: "10003"
+      IBD_INBOX_SHARED_GID: "10003"
+      IBD_RECEIVER_STATE_DIR: /receiver/control
+      IBD_RECEIVER_CUSTODY_DIR: /custody
+      IBD_CUSTODY_RECEIPTS_DIR: /receipts
+      IBD_SQLITE_READ_GID: "10001"
+      IBD_ALLOW_SNAPSHOT_V3: ${IBD_ALLOW_SNAPSHOT_V3:-no}
+    volumes:
+      - type: volume
+        source: receiver
+        target: /receiver
+      - type: volume
+        source: inbox
+        target: /receiver/inbox
+      - type: volume
+        source: custody
+        target: /custody
+      - type: volume
+        source: receipts
+        target: /receipts
+      - type: volume
+        source: panel
+        target: /panel
+    entrypoint:
+      - python
+      - -m
+      - integracao_bd_dominio.sync
+    command:
+      - --inbox
+      - /receiver/inbox
+      - --database
+      - /panel/painel.sqlite3
+    restart: "no"
+    labels:
+      com.ibd.environment: staging
+      com.ibd.project: ibd-staging
+
+  ingestion-maintenance:
+    image: ${IBD_IMAGE:-ghcr.io/natanmaia-ops/integracao-bd-dominio@sha256:d5e40da7b8e0435356db7a61cfd1e8ad1bf4f101cc6ee673a02695313af71636}
+    profiles:
+      - maintenance
+    user: "10003:10003"
+    network_mode: none
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 32
+    mem_limit: 256m
+    cpus: 0.50
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=16m
+    volumes:
+      - type: volume
+        source: ingestion
+        target: /ingestion
+    entrypoint:
+      - python
+      - -m
+      - integracao_bd_dominio.ingestion_maintenance
+    command:
+      - --database
+      - /ingestion/state.sqlite3
+    restart: "no"
+    labels:
+      com.ibd.environment: staging
+      com.ibd.project: ibd-staging
+
+  identity-backup:
+    image: ${IBD_IMAGE:-ghcr.io/natanmaia-ops/integracao-bd-dominio@sha256:d5e40da7b8e0435356db7a61cfd1e8ad1bf4f101cc6ee673a02695313af71636}
+    profiles:
+      - maintenance
+    user: "10001:10001"
+    network_mode: none
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 64
+    mem_limit: 256m
+    cpus: 0.50
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=16m
+    volumes:
+      - type: volume
+        source: identity
+        target: /identity
+        read_only: true
+      - type: volume
+        source: identity-backups
+        target: /identity-backups
+    entrypoint:
+      - python
+      - -m
+      - integracao_bd_dominio.backup_identity
+    command:
+      - --help
+    restart: "no"
+    labels:
+      com.ibd.environment: staging
+      com.ibd.project: ibd-staging
+
+  maintenance:
+    image: ${IBD_IMAGE:-ghcr.io/natanmaia-ops/integracao-bd-dominio@sha256:d5e40da7b8e0435356db7a61cfd1e8ad1bf4f101cc6ee673a02695313af71636}
+    profiles:
+      - maintenance
+    user: "10002:10002"
+    group_add:
+      - "10001"
+      - "10003"
+    network_mode: none
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 64
+    mem_limit: 512m
+    cpus: 0.75
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=32m
+    environment:
+      IBD_INBOX_SENDER_UID: "10003"
+      IBD_INBOX_SHARED_GID: "10003"
+      IBD_RECEIVER_STATE_DIR: /receiver/control
+      IBD_RECEIVER_CUSTODY_DIR: /custody
+      IBD_SQLITE_READ_GID: "10001"
+      IBD_ALLOW_SNAPSHOT_V3: ${IBD_ALLOW_SNAPSHOT_V3:-no}
+    volumes:
+      - type: volume
+        source: receiver
+        target: /receiver
+      - type: volume
+        source: inbox
+        target: /receiver/inbox
+      - type: volume
+        source: custody
+        target: /custody
+      - type: volume
+        source: receipts
+        target: /receipts
+      - type: volume
+        source: panel
+        target: /panel
+      - type: volume
+        source: backups
+        target: /backups
+    entrypoint:
+      - python
+      - -m
+      - integracao_bd_dominio.maintenance
+    command:
+      - --help
+    restart: "no"
+    labels:
+      com.ibd.environment: staging
+      com.ibd.project: ibd-staging
+
+networks:
+  proxy:
+    name: ${IBD_PROXY_NETWORK:-ibd-staging-proxy}
+    internal: true
+
+volumes:
+  inbox:
+    name: ${IBD_INBOX_VOLUME:-ibd-staging-inbox}
+  ingestion:
+    name: ${IBD_INGESTION_VOLUME:-ibd-staging-ingestion}
+  receipts:
+    name: ${IBD_RECEIPTS_VOLUME:-ibd-staging-receipts}
+  custody:
+    name: ${IBD_CUSTODY_VOLUME:-ibd-staging-custody}
+  machine-secret:
+    name: ${IBD_MACHINE_SECRET_VOLUME:-ibd-staging-machine-secret}
+  receiver:
+    name: ${IBD_RECEIVER_VOLUME:-ibd-staging-receiver}
+  panel:
+    name: ${IBD_PANEL_VOLUME:-ibd-staging-panel}
+  identity:
+    name: ${IBD_IDENTITY_VOLUME:-ibd-staging-identity}
+  backups:
+    name: ${IBD_BACKUP_VOLUME:-ibd-staging-backups}
+  identity-backups:
+    name: ${IBD_IDENTITY_BACKUP_VOLUME:-ibd-staging-identity-backups}
