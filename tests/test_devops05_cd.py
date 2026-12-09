@@ -5,7 +5,7 @@ import shutil
 
 import pytest
 
-from scripts.devops import cd_staging
+from scripts.devops import cd_staging, verify_deployed_staging
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOW = ROOT / ".github" / "workflows" / "deploy-staging.yml"
@@ -70,3 +70,34 @@ def test_cd_ctl_enforces_lock_digest_and_db_compatibility():
     build_wf = (ROOT / ".github" / "workflows" / "build-ghcr.yml").read_text(encoding="utf-8")
     assert "uses: ./.github/workflows/deploy-staging.yml" in build_wf
     assert "STAGING_CD_ENABLED" in build_wf
+
+
+def test_cd_final_hardening_order_trusted_boundary_and_rollback_scenarios():
+    # 1. Importer usa exatamente o digest implantado via IBD_IMAGE e containers isolados
+    imp_env = verify_deployed_staging.build_importer_env(
+        "ghcr.io/natanmaia-ops/integracao-bd-dominio@sha256:" + ("c" * 64)
+    )
+    assert imp_env["IBD_IMAGE"].endswith("c" * 64)
+    v_text = (ROOT / "scripts" / "devops" / "verify_deployed_staging.py").read_text(encoding="utf-8")
+    assert '"--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges"' in v_text
+
+    # 2. Ordem estrita no workflow: SSH -> gate rollback manual -> pin digest -> webhook -> auto-rollback
+    wf = WORKFLOW.read_text(encoding="utf-8")
+    idx_ssh = wf.index("Configure and validate restricted SSH before mutating Compose or triggering webhook")
+    idx_manual_gate = wf.index("Run DB compatibility gate before manual rollback")
+    idx_pin = wf.index("Pin digest in compose.easypanel.yml without triggering CI loop")
+    idx_webhook = wf.index("Trigger Easypanel staging webhook over HTTPS")
+    idx_auto_rb = wf.index("Automatic rollback to last stable digest on failure")
+    assert idx_ssh < idx_manual_gate < idx_pin < idx_webhook < idx_auto_rb
+    assert "verify-db ${TARGET_DIGEST}" in wf
+    assert "verify-db ${PREV_STABLE}" in wf
+
+    # 3. Fronteira protegida e isolamento do container de verificação no wrapper
+    ctl = CD_CTL.read_text(encoding="utf-8")
+    assert "0o022" in ctl and "S_ISDIR" in ctl and "S_ISREG" in ctl
+    assert "RepoDigests" in ctl
+    assert "--pids-limit 32 --memory 256m" in ctl
+
+    # 4. Registro inicial da versão estável homologada no DEVOPS-04
+    stable = cd_staging.read_last_stable(LAST_STABLE)
+    assert stable["digest"] == "sha256:d5e40da7b8e0435356db7a61cfd1e8ad1bf4f101cc6ee673a02695313af71636"

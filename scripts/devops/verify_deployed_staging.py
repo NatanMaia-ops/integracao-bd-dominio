@@ -10,6 +10,7 @@ import argparse
 import os
 from pathlib import Path
 import shutil
+import subprocess
 import sys
 import tempfile
 
@@ -59,6 +60,12 @@ def build_importer_compose_args(compose_project: str, compose_file: Path) -> lis
         "--no-deps",
         "importer",
     ]
+
+
+def build_importer_env(deployed_image: str) -> dict[str, str]:
+    env = os.environ.copy()
+    env["IBD_IMAGE"] = deployed_image
+    return env
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -137,8 +144,13 @@ def main(argv: list[str] | None = None) -> int:
     print("DEPLOYED_NETWORK_ISOLATION=PASS", flush=True)
 
     image = run_cmd(
-        docker, ["inspect", "--format", "{{.Config.Image}}", web_cid], label="inspect deployed image", capture=True
+        docker, ["inspect", "--format", "{{.Config.Image}}", web_cid], label="inspect web image", capture=True
     ).strip()
+    rx_image = run_cmd(
+        docker, ["inspect", "--format", "{{.Config.Image}}", receiver_cid], label="inspect receiver image", capture=True
+    ).strip()
+    if image != rx_image or not image.startswith("ghcr.io/natanmaia-ops/integracao-bd-dominio@sha256:"):
+        raise RuntimeError(f"Imagem implantada inválida ou divergente: web={image!r}, receiver={rx_image!r}")
 
     with tempfile.TemporaryDirectory(prefix="ibd-staging-verify-") as tmp:
         tls_dir = Path(tmp) / "tls"
@@ -149,6 +161,8 @@ def main(argv: list[str] | None = None) -> int:
             docker,
             [
                 "run", "--rm", "--pull=never", "--network", args.network,
+                "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+                "--tmpfs", "/tmp:rw,noexec,nosuid,nodev,size=16m",
                 "-e", "IBD_A1_LOCAL_TLS_RELAY=1",
                 "-e", f"IBD_A1_SENDER_ID={args.sender_id}",
                 "-e", f"IBD_A1_KEY_ID={args.key_id}",
@@ -159,17 +173,26 @@ def main(argv: list[str] | None = None) -> int:
             label="publish synthetic v3 snapshot to deployed receiver",
         )
 
-    run_cmd(
-        docker,
-        build_importer_compose_args(args.compose_project, compose_file),
-        label="run deployed staging importer",
+    importer_res = subprocess.run(
+        [docker, *build_importer_compose_args(args.compose_project, compose_file)],
+        cwd=ROOT,
+        env=build_importer_env(image),
+        text=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
     )
+    if importer_res.stdout and importer_res.stdout.strip():
+        print(importer_res.stdout.rstrip(), flush=True)
+    if importer_res.returncode:
+        raise RuntimeError(f"run deployed staging importer failed (exit {importer_res.returncode})")
     print("DEPLOYED_IMPORTER_RUN=PASS", flush=True)
 
     run_cmd(
         docker,
         [
             "run", "--rm", "--pull=never", "--network", f"container:{web_cid}",
+            "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+            "--tmpfs", "/tmp:rw,noexec,nosuid,nodev,size=16m",
             "-e", f"IBD_A1_WEB_USER={args.admin_user}",
             "-e", f"IBD_A1_WEB_PASS={web_pass}",
             image, "python", "-c", WEB_VALIDATE_SCRIPT,

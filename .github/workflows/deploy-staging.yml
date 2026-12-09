@@ -117,6 +117,40 @@ jobs:
           echo "target_digest=${TARGET_DIGEST}" >> "$GITHUB_OUTPUT"
           echo "CD_GATE=PASS (sha=${TARGET_SHA}, digest=${TARGET_DIGEST})"
 
+      - name: Configure and validate restricted SSH before mutating Compose or triggering webhook
+        env:
+          SSH_HOST: ${{ secrets.STAGING_SSH_HOST }}
+          SSH_PORT: ${{ secrets.STAGING_SSH_PORT || '22' }}
+          SSH_USER: ${{ secrets.STAGING_SSH_USER }}
+          SSH_KEY: ${{ secrets.STAGING_SSH_KEY }}
+          SSH_HOST_KEY: ${{ secrets.STAGING_SSH_HOST_KEY }}
+        run: |
+          set -euo pipefail
+          mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/staging_ci_key
+          chmod 600 ~/.ssh/staging_ci_key
+          printf '%s\n' "$SSH_HOST_KEY" > ~/.ssh/known_hosts
+          chmod 644 ~/.ssh/known_hosts
+          ssh -i ~/.ssh/staging_ci_key -p "$SSH_PORT" \
+            -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=15 \
+            "${SSH_USER}@${SSH_HOST}" \
+            "sudo /usr/local/sbin/ibd-staging-cd-ctl last-stable"
+
+      - name: Run DB compatibility gate before manual rollback
+        if: steps.resolve.outputs.mode == 'rollback'
+        env:
+          SSH_HOST: ${{ secrets.STAGING_SSH_HOST }}
+          SSH_PORT: ${{ secrets.STAGING_SSH_PORT || '22' }}
+          SSH_USER: ${{ secrets.STAGING_SSH_USER }}
+          TARGET_DIGEST: ${{ steps.resolve.outputs.target_digest }}
+        run: |
+          set -euo pipefail
+          ssh -i ~/.ssh/staging_ci_key -p "$SSH_PORT" \
+            -o BatchMode=yes -o StrictHostKeyChecking=yes \
+            "${SSH_USER}@${SSH_HOST}" \
+            "sudo /usr/local/sbin/ibd-staging-cd-ctl verify-db ${TARGET_DIGEST}"
+
       - name: Pin digest in compose.easypanel.yml without triggering CI loop
         env:
           TARGET_DIGEST: ${{ steps.resolve.outputs.target_digest }}
@@ -144,22 +178,6 @@ jobs:
           fi
           curl --fail --silent --show-error --tlsv1.2 --max-time 30 -X POST "$WEBHOOK_URL" >/dev/null
           echo "EASYPANEL_WEBHOOK_TRIGGERED=PASS"
-
-      - name: Configure restricted SSH for VPS staging verification
-        env:
-          SSH_HOST: ${{ secrets.STAGING_SSH_HOST }}
-          SSH_PORT: ${{ secrets.STAGING_SSH_PORT || '22' }}
-          SSH_USER: ${{ secrets.STAGING_SSH_USER }}
-          SSH_KEY: ${{ secrets.STAGING_SSH_KEY }}
-          SSH_HOST_KEY: ${{ secrets.STAGING_SSH_HOST_KEY }}
-        run: |
-          set -euo pipefail
-          mkdir -p ~/.ssh
-          chmod 700 ~/.ssh
-          printf '%s\n' "$SSH_KEY" > ~/.ssh/staging_ci_key
-          chmod 600 ~/.ssh/staging_ci_key
-          printf '%s\n' "$SSH_HOST_KEY" > ~/.ssh/known_hosts
-          chmod 644 ~/.ssh/known_hosts
 
       - name: Wait for deployed digest and run verify_deployed_staging.py on VPS
         env:

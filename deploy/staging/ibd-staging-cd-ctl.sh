@@ -31,13 +31,27 @@ validate_digest() {
 }
 
 check_trusted_boundary() {
-  local f
-  for f in "$COMPOSE_FILE" "$VERIFY_SCRIPT" "${TRUSTED_DIR}/a1_common.py"; do
-    if [ ! -f "$f" ] || [ -L "$f" ]; then
-      echo "ERRO: componente aprovado ausente na fronteira protegida: $f" >&2
-      exit 1
-    fi
-  done
+  python3 - "$TRUSTED_DIR" "$COMPOSE_FILE" "$VERIFY_SCRIPT" "${TRUSTED_DIR}/a1_common.py" <<'PY'
+import os, stat, sys
+
+trusted_dir = sys.argv[1]
+files = sys.argv[2:]
+
+d_st = os.lstat(trusted_dir)
+if not stat.S_ISDIR(d_st.st_mode) or d_st.st_uid != 0 or d_st.st_gid != 0 or (stat.S_IMODE(d_st.st_mode) & 0o022):
+    raise SystemExit(f"ERRO: diretório protegido inválido: {trusted_dir}")
+
+for f in files:
+    st = os.lstat(f)
+    if (
+        not stat.S_ISREG(st.st_mode)
+        or st.st_nlink != 1
+        or st.st_uid != 0
+        or st.st_gid != 0
+        or (stat.S_IMODE(st.st_mode) & 0o022)
+    ):
+        raise SystemExit(f"ERRO: componente protegido inválido: {f}")
+PY
 }
 
 check_db_compatibility_with_image() {
@@ -45,7 +59,16 @@ check_db_compatibility_with_image() {
   if ! docker image inspect "$target_ref" >/dev/null 2>&1; then
     docker pull "$target_ref" >/dev/null
   fi
-  docker run --rm --network none --user 0:0 \
+  local repo_digests
+  repo_digests=$(docker image inspect --format '{{json .RepoDigests}}' "$target_ref")
+  if [[ "$repo_digests" != *"\"${target_ref}\""* ]]; then
+    echo "ERRO: RepoDigests da imagem não corresponde ao artefato aprovado $target_ref" >&2
+    exit 1
+  fi
+  docker run --rm --pull=never --network none --user 0:0 \
+    --read-only --cap-drop ALL --security-opt no-new-privileges \
+    --pids-limit 32 --memory 256m \
+    --tmpfs /tmp:rw,noexec,nosuid,nodev,size=16m \
     -v ibd-staging-ingestion:/ingestion:ro \
     -v ibd-staging-identity:/identity:ro \
     -v ibd-staging-panel:/panel:ro \
@@ -98,8 +121,13 @@ wait_for_deployed_digest() {
 
       if [ "$rx_img" = "$expected_ref" ] && [ "$web_img" = "$expected_ref" ] && \
          [ "$rx_health" = "healthy" ] && [ "$web_health" = "healthy" ]; then
-        echo "DEPLOYED_IMAGE_IDENTITY=PASS ($expected_ref)"
-        return 0
+        local rx_digests web_digests
+        rx_digests=$(docker image inspect --format '{{json .RepoDigests}}' "$rx_img" 2>/dev/null || true)
+        web_digests=$(docker image inspect --format '{{json .RepoDigests}}' "$web_img" 2>/dev/null || true)
+        if [[ "$rx_digests" == *"\"${expected_ref}\""* ]] && [[ "$web_digests" == *"\"${expected_ref}\""* ]]; then
+          echo "DEPLOYED_IMAGE_IDENTITY=PASS ($expected_ref)"
+          return 0
+        fi
       fi
     fi
     sleep 5
