@@ -8,6 +8,7 @@ on:
       - feature/multiempresa
       - perf/perf-01-pos-me06
       - feature/ux01-admin-permissions
+      - feature/ux02-operational-notices
   pull_request:
     branches:
       - main
