@@ -5,7 +5,7 @@
 
 services:
   https-receiver:
-    image: ${IBD_IMAGE:-ghcr.io/natanmaia-ops/integracao-bd-dominio@sha256:04c6e34bca9211a567851eb093330008d90c07ce0e1f182b6c23fb43c927c7d1}
+    image: ${IBD_IMAGE:-ghcr.io/natanmaia-ops/integracao-bd-dominio@sha256:417049c015bfc63fde952c82365e7bb5efd78b3767e47aa6c54158508d19e961}
     restart: unless-stopped
     user: "10003:10003"
     read_only: true
@@ -70,7 +70,7 @@ services:
       com.ibd.project: ibd-staging
 
   web:
-    image: ${IBD_IMAGE:-ghcr.io/natanmaia-ops/integracao-bd-dominio@sha256:04c6e34bca9211a567851eb093330008d90c07ce0e1f182b6c23fb43c927c7d1}
+    image: ${IBD_IMAGE:-ghcr.io/natanmaia-ops/integracao-bd-dominio@sha256:417049c015bfc63fde952c82365e7bb5efd78b3767e47aa6c54158508d19e961}
     restart: unless-stopped
     user: "10001:10001"
     read_only: true
@@ -133,7 +133,7 @@ services:
       com.ibd.project: ibd-staging
 
   importer:
-    image: ${IBD_IMAGE:-ghcr.io/natanmaia-ops/integracao-bd-dominio@sha256:04c6e34bca9211a567851eb093330008d90c07ce0e1f182b6c23fb43c927c7d1}
+    image: ${IBD_IMAGE:-ghcr.io/natanmaia-ops/integracao-bd-dominio@sha256:417049c015bfc63fde952c82365e7bb5efd78b3767e47aa6c54158508d19e961}
     profiles:
       - importer
     user: "10002:10002"
@@ -191,7 +191,7 @@ services:
       com.ibd.project: ibd-staging
 
   ingestion-maintenance:
-    image: ${IBD_IMAGE:-ghcr.io/natanmaia-ops/integracao-bd-dominio@sha256:04c6e34bca9211a567851eb093330008d90c07ce0e1f182b6c23fb43c927c7d1}
+    image: ${IBD_IMAGE:-ghcr.io/natanmaia-ops/integracao-bd-dominio@sha256:417049c015bfc63fde952c82365e7bb5efd78b3767e47aa6c54158508d19e961}
     profiles:
       - maintenance
     user: "10003:10003"
@@ -223,7 +223,7 @@ services:
       com.ibd.project: ibd-staging
 
   identity-backup:
-    image: ${IBD_IMAGE:-ghcr.io/natanmaia-ops/integracao-bd-dominio@sha256:04c6e34bca9211a567851eb093330008d90c07ce0e1f182b6c23fb43c927c7d1}
+    image: ${IBD_IMAGE:-ghcr.io/natanmaia-ops/integracao-bd-dominio@sha256:417049c015bfc63fde952c82365e7bb5efd78b3767e47aa6c54158508d19e961}
     profiles:
       - maintenance
     user: "10001:10001"
@@ -258,7 +258,7 @@ services:
       com.ibd.project: ibd-staging
 
   maintenance:
-    image: ${IBD_IMAGE:-ghcr.io/natanmaia-ops/integracao-bd-dominio@sha256:04c6e34bca9211a567851eb093330008d90c07ce0e1f182b6c23fb43c927c7d1}
+    image: ${IBD_IMAGE:-ghcr.io/natanmaia-ops/integracao-bd-dominio@sha256:417049c015bfc63fde952c82365e7bb5efd78b3767e47aa6c54158508d19e961}
     profiles:
       - maintenance
     user: "10002:10002"
