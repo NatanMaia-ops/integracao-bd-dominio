@@ -44,14 +44,18 @@ from integracao_bd_dominio.limits import ReportLimitError, data_limits
 from integracao_bd_dominio.pdf_reports import render_report
 from integracao_bd_dominio.provenance import (
     aso_readiness_text,
+    Provenance,
     SourceKind,
     Freshness,
     freshness_text,
     parse_declaration,
     provenance_text,
+    format_brasilia,
+    freshness_alert,
+    freshness_indicator,
+    sync_text,
     resolve_metadata,
     source_text,
-    timestamp_text,
 )
 from integracao_bd_dominio.report_rules import (
     aso_status,
@@ -556,13 +560,29 @@ def create_app(source: ReportSource | None = None) -> FastAPI:
             return page_meta(request)
         return {"mode": app.state.data_mode, "theme": _session_theme(request), "theme_csrf": _theme_csrf(request)}
 
-    def page_meta(request, company=None):
+    def page_meta(request, company=None, *, classification=False):
+        """`classification=True` somente nas páginas com indicadores de ASO da empresa selecionada."""
         current = report_source(request)
         metadata = metadata_for(request, company)
         snapshot = metadata.snapshot
-        def display_timestamp(value):
-            return value.strftime('%d/%m/%Y %H:%M:%S UTC%z') if value is not None else timestamp_text(None)
+        display_timestamp = format_brasilia
+        indicator_state, indicator_label = freshness_indicator(metadata.freshness)
+        imported_text = display_timestamp(snapshot.imported_at if snapshot else None)
+        alerts = []
+        alert_text = freshness_alert(metadata, imported_text)
+        if alert_text:
+            alerts.append(alert_text)
+        if metadata.generation_stale:
+            alerts.append("A geração do conjunto de dados está fora da janela de atualização; as informações podem estar desatualizadas.")
         return {
+            "indicator_state": indicator_state,
+            "indicator_label": indicator_label,
+            "alerts": alerts,
+            "synthetic_notice": provenance_text(metadata)
+            if metadata.source is SourceKind.BUILTIN_DEMO or metadata.provenance is Provenance.SYNTHETIC_DECLARED
+            else "",
+            "about_origin": provenance_text(metadata),
+            "about_sync": sync_text(metadata),
             "mode": app.state.data_mode,
             "source_label": source_text(metadata.source),
             "provenance_notice": provenance_text(metadata),
@@ -574,10 +594,10 @@ def create_app(source: ReportSource | None = None) -> FastAPI:
             if metadata.generation_stale else "",
             "update_state": freshness_text(metadata.freshness),
             "no_data": metadata.freshness.value == "no_data",
-            "sync_notice": "Sincronização com o Domínio não homologada para este conjunto."
-            if metadata.source is not SourceKind.BUILTIN_DEMO
-            else "Nenhuma consulta ao Domínio nesta fonte.",
-            "unknown_employees": _unknown_employee_count(current) if "asos" in request.state.allowed_modules else 0,
+            "sync_notice": sync_text(metadata),
+            "unknown_employees": _unknown_employee_count(current, company=company)
+            if classification and "asos" in request.state.allowed_modules else 0,
+            "unknown_scope": "da empresa selecionada" if company is not None else "no conjunto de empresas consultado",
             "theme": _session_theme(request),
             "theme_csrf": _theme_csrf(request),
         }
@@ -993,7 +1013,7 @@ def create_app(source: ReportSource | None = None) -> FastAPI:
                 meta.freshness, freshness_text(meta.freshness))
             rows.append({**row, "state": state, "stale": meta.freshness is not Freshness.CURRENT,
                          "empty": row["employees"] == 0,
-                         "last_valid": datetime.fromisoformat(row["imported_at"]).strftime("%d/%m/%Y %H:%M:%S UTC%z")})
+                         "last_valid": format_brasilia(datetime.fromisoformat(row["imported_at"]))})
         return rows
 
     @app.get("/", response_class=HTMLResponse)
@@ -1021,7 +1041,7 @@ def create_app(source: ReportSource | None = None) -> FastAPI:
         return templates.TemplateResponse(
             request,
             "dashboard.html",
-            {"metrics": metrics, "meta": page_meta(request, selected), "companies": companies, "company": selected,
+            {"metrics": metrics, "meta": page_meta(request, selected, classification=selected is not None), "companies": companies, "company": selected,
              "company_name": selected_name, "company_status": company_status, "aso_view": aso_view},
         )
 
@@ -1110,7 +1130,7 @@ def create_app(source: ReportSource | None = None) -> FastAPI:
                 "expiration_from": expiration_from,
                 "expiration_to": expiration_to,
                 "aso_view": aso_view,
-                "meta": page_meta(request, company),
+                "meta": page_meta(request, company, classification=True),
             },
         )
 

@@ -1,9 +1,10 @@
 """Proveniência declarada e recência: contratos imutáveis e resolução sem I/O."""
 
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, timezone
 from enum import Enum
 from uuid import UUID
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 
 class SourceKind(Enum):
@@ -192,13 +193,19 @@ def provenance_text(metadata):
         return "DEMONSTRAÇÃO - DADOS FICTÍCIOS. Nenhuma consulta ao Domínio nesta fonte."
     if metadata.provenance is Provenance.SYNTHETIC_DECLARED:
         return "Dados declarados sintéticos — uso demonstrativo. Declaração administrativa; origem não autenticada por este painel."
-    return "Procedência não confirmada. A presença destes dados não comprova origem nem homologação."
+    return "Origem dos dados: o painel ainda não registra a procedência individual de cada conjunto recebido."
+
+
+def sync_text(metadata):
+    if metadata.source is SourceKind.BUILTIN_DEMO:
+        return "Nenhuma consulta ao Domínio nesta fonte."
+    return "A sincronização com o Domínio ainda não passou por homologação formal."
 
 
 def aso_readiness_text(metadata):
     if metadata.snapshot is not None and metadata.snapshot.version == 1:
-        return "Snapshot v1 não distingue férias de situação desconhecida; o relatório de ASO pode estar incompleto e não está homologado."
-    return "A classificação funcional e a cobertura de ASO dependem de homologação da origem; o relatório não está homologado."
+        return "Este conjunto (versão 1) não distingue férias de situação desconhecida; o relatório de ASOs pode estar incompleto."
+    return "A classificação funcional e a cobertura de ASOs ainda dependem de homologação da origem; confronte com os relatórios oficiais do Domínio em caso de dúvida."
 
 
 def freshness_text(freshness):
@@ -216,3 +223,58 @@ def freshness_text(freshness):
 
 def timestamp_text(value):
     return value.isoformat() if value is not None else "Não disponível no conjunto atual"
+
+
+def _brasilia_zone():
+    """America/Sao_Paulo; sem base de fusos (Windows sem tzdata, imagem enxuta), usa UTC-03:00.
+
+    O Brasil não adota horário de verão desde 2019, logo o deslocamento fixo é exato
+    para os horários atuais; os instantes internos permanecem em UTC.
+    """
+    try:
+        return ZoneInfo("America/Sao_Paulo")
+    except (ZoneInfoNotFoundError, ValueError, OSError):
+        return timezone(timedelta(hours=-3), "BRT")
+
+
+def format_brasilia(value, *, label=True):
+    """DD/MM/AAAA HH:mm:ss no horário de Brasília; sem valor, o texto padrão de indisponibilidade."""
+    if value is None:
+        return timestamp_text(None)
+    if value.tzinfo is None:
+        value = value.astimezone()
+    text = value.astimezone(_brasilia_zone()).strftime("%d/%m/%Y %H:%M:%S")
+    return f"{text} (horário de Brasília)" if label else text
+
+
+def freshness_indicator(freshness):
+    """(estado visual, rótulo curto) do indicador do cabeçalho; só 'ok' e 'neutral' dispensam alerta."""
+    return {
+        Freshness.CURRENT: ("ok", "Dados atualizados"),
+        Freshness.NOT_APPLICABLE: ("neutral", "Demonstração"),
+        Freshness.STALE: ("warn", "Dados desatualizados"),
+        Freshness.FAILED: ("warn", "Falha na atualização"),
+        Freshness.FAILED_STALE: ("warn", "Dados desatualizados"),
+        Freshness.INCONSISTENT: ("alert", "Datas inconsistentes"),
+        Freshness.NO_DATA: ("alert", "Sem dados"),
+        Freshness.UNCONFIRMED: ("warn", "Atualização não confirmada"),
+    }[freshness]
+
+
+def freshness_alert(metadata, imported_text):
+    """Alerta destacado somente para atraso, falha, inconsistência ou indisponibilidade."""
+    freshness = metadata.freshness
+    if freshness is Freshness.STALE:
+        return f"Os dados não são atualizados desde {imported_text}. As informações podem estar desatualizadas."
+    if freshness is Freshness.FAILED:
+        return "A última tentativa de atualização falhou. Estão sendo exibidos os últimos dados disponíveis."
+    if freshness is Freshness.FAILED_STALE:
+        return (f"A última tentativa de atualização falhou e a importação mais recente é de {imported_text}. "
+                "Os dados exibidos podem estar desatualizados.")
+    if freshness is Freshness.INCONSISTENT:
+        return "As datas da sincronização estão inconsistentes (possível divergência de relógio). Verifique a atualização antes de usar os dados."
+    if freshness is Freshness.NO_DATA:
+        return "Nenhum conjunto de dados foi importado ainda. Os relatórios ficam disponíveis após a primeira sincronização."
+    if freshness is Freshness.UNCONFIRMED:
+        return "Não foi possível confirmar a data da última atualização dos dados."
+    return None

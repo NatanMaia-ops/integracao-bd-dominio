@@ -6,9 +6,8 @@
 <div class="page-heading">
   <div>
     <h1>Visão geral</h1>
-    <p class="page-subtitle">Acompanhe prazos de férias, vencimentos de ASOs e o estado da última importação local.</p>
+    <p class="page-subtitle">Acompanhe prazos de férias, vencimentos de ASOs e a data da última atualização dos dados.</p>
   </div>
-  <span class="update-pill">{{ icon('clock') }}<span>{{ meta.update_state }}</span></span>
 </div>
 
 {% if 'asos' in request.state.allowed_modules %}
@@ -178,11 +177,10 @@
         <strong class="sync-value">{{ meta.last_import }}</strong>
       </div>
       <div class="sync-meta-row">
-        <span class="sync-label">Geração informada do snapshot</span>
+        <span class="sync-label">Geração do conjunto de dados</span>
         <strong class="sync-value">{{ meta.snapshot_generated }}</strong>
       </div>
     </div>
-    <p class="sync-note">{{ meta.sync_notice }}</p>
   </section>
 </div>
 {% endblock %}

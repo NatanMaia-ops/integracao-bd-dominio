@@ -329,10 +329,10 @@ def test_stored_source_and_web_modes(tmp_path, monkeypatch):
     assert source.vacations()[0]["functional_status"] == "desconhecida"
     assert source.certificates()[0]["expiration"] is None
     assert source.last_sync() == load_snapshot(path)["imported_at"]
-    assert "geração informada do snapshot está fora da janela" in client.get("/").text
+    assert "geração do conjunto de dados está fora da janela" in client.get("/").text
     assert "Pessoa Sintética" in client.get("/vacations").text
-    assert "geração informada do snapshot está fora da janela" in client.get("/vacations").text
-    assert "geração informada do snapshot está fora da janela" in client.get("/asos").text
+    assert "geração do conjunto de dados está fora da janela" in client.get("/vacations").text
+    assert "geração do conjunto de dados está fora da janela" in client.get("/asos").text
     assert "Pessoa Fictícia" not in client.get("/asos").text
     monkeypatch.setenv("IBD_WEB_DATA_MODE", "demo")
     assert create_app().state.data_mode == "demo"

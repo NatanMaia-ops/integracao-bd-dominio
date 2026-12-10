@@ -166,8 +166,8 @@ def test_operational_html_and_pdf_match_without_filter_bypass(
         f"Pessoa A1 {person:02d}-{entry:02d}" for person in people for entry in entries
     }
     assert names(html.text) == names(text) == expected
-    assert "O relatório pode estar incompleto" in html.text
-    assert "O relatório pode estar incompleto" in " ".join(text.split())
+    assert "pode estar incompleto até a classificação ser concluída" in html.text
+    assert "pode estar incompleto até a classificação ser concluída" in " ".join(text.split())
     assert source.rows == original
 
 
@@ -176,7 +176,15 @@ def test_dashboard_options_and_unique_pending_employee_count(operational_client)
     dashboard = client.get("/").text
     assert re.search(r"ASOs vencidos.*?<strong[^>]*>—</strong>", dashboard, re.DOTALL)
     assert re.search(r"ASOs próximos do vencimento.*?<strong[^>]*>—</strong>", dashboard, re.DOTALL)
-    assert "Classificação funcional pendente para 2 funcionário(s)" in dashboard
+    # UX-02: o aviso só aparece quando os indicadores de ASO de uma empresa são exibidos.
+    assert "Classificação funcional pendente" not in dashboard
+    counts = [
+        int(m.group(1)) if (m := re.search(
+            r"Classificação funcional pendente para (\d+) funcionário\(s\) da empresa selecionada",
+            client.get("/", params={"company": c}).text)) else 0
+        for c in ("1", "2")
+    ]
+    assert sum(counts) == 2  # vínculos únicos, contados por empresa
     html = client.get("/asos", params={"company": "1"}).text
     for value in ("TIPO_A1_1", "TIPO_A1_2"):
         assert f'value="{type_key(value)}"' in unescape(html)

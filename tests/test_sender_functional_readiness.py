@@ -62,8 +62,8 @@ def test_v1_warning_is_visible_even_without_unknown_employees(tmp_path, monkeypa
         html = client.get("/asos?company=1").text
         pdf = client.get("/asos.pdf?company=1")
         pdf_text = " ".join(page.extract_text() for page in PdfReader(BytesIO(pdf.content)).pages)
-        assert "Snapshot v1 não distingue férias" in html
-        assert "Snapshot v1 não distingue férias" in " ".join(pdf_text.split())
+        assert "(versão 1) não distingue férias" in html
+        assert "(versão 1) não distingue férias" in " ".join(pdf_text.split())
         assert "Classificação funcional pendente" not in html
 
 

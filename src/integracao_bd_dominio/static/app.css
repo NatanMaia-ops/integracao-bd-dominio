@@ -433,6 +433,39 @@ button, a, input, select {
   color: var(--muted);
 }
 
+.status-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--muted);
+}
+
+.status-ok .status-dot { background: var(--success); }
+.status-warn .status-dot { background: #D97706; }
+.status-alert .status-dot { background: var(--danger); }
+.status-warn { border-color: var(--warning-line); }
+.status-alert { border-color: var(--danger-line); }
+
+.about-data {
+  margin-top: 28px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 0.78rem;
+}
+
+.about-data summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.about-data ul {
+  margin: 8px 0 0;
+  padding-left: 18px;
+  line-height: 1.55;
+}
+
 .mobile-brand,
 .mobile-nav {
   display: none;

@@ -152,7 +152,7 @@ def test_persistent_stale_pdf_and_original_status(tmp_path, monkeypatch, client)
     )
     login(persistent)
     vacations = pdf_text(persistent.get("/vacations.pdf"))
-    assert "geração informada do snapshot está fora da janela" in vacations
+    assert "geração do conjunto de dados está fora da janela" in vacations
     assert "Importação local dentro da janela" in vacations
     assert "CODIGO_X" in vacations
     assert "Usufruto não classificado" in vacations

@@ -135,11 +135,14 @@ def test_aso_dashboard_list_pdf_and_company_scope(tmp_path, monkeypatch):
         dashboard,
         re.DOTALL,
     )
-    assert "O relatório pode estar incompleto" in dashboard
+    # UX-02: sem empresa selecionada não há indicadores de ASO, logo não há aviso de classificação.
+    assert "Classificação funcional pendente" not in dashboard
     assert "Revisar registros" not in dashboard
+    selected = client.get("/?company=2").text
+    assert "pode estar incompleto até a classificação ser concluída" in selected
     assert (
-        "Classificação funcional pendente para 1 funcionário(s) no conjunto atual"
-        in dashboard
+        "Classificação funcional pendente para 1 funcionário(s) da empresa selecionada"
+        in selected
     )
     assert "Ativo Sintético" not in client.get("/asos?status=vencido").text
     overdue = client.get("/asos?company=1&status=vencido").text

@@ -33,5 +33,5 @@ def test_imported_snapshot_dashboard_and_pdfs(monkeypatch, tmp_path):
         assert page.status_code == 200 and '<span class="cell-strong">A</span>' in page.text
         assert re.search(r'\bA\b', text)
         forbidden = pdf_text(client.get('/' + route + '.pdf', params={'company': 2}))
-        assert 'B' not in forbidden
+        assert not re.search(r'\bB\b', forbidden)
     client.close()

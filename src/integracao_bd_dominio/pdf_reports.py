@@ -26,9 +26,10 @@ from integracao_bd_dominio.provenance import (
     SourceKind,
     freshness_text,
     provenance_text,
+    format_brasilia,
+    sync_text,
     resolve_metadata,
     source_text,
-    timestamp_text,
 )
 from integracao_bd_dominio.report_rules import vacation_group
 
@@ -58,7 +59,7 @@ def _date(value):
 
 
 def _timestamp(value):
-    return value.strftime('%d/%m/%Y %H:%M:%S UTC%z') if value is not None else timestamp_text(None)
+    return format_brasilia(value)
 
 
 def _original_days(row):
@@ -148,28 +149,28 @@ def render_report(
         ),
         Spacer(1, 8),
         Paragraph(
-            f"Relatório emitido em: {_text(generated_at.strftime('%d/%m/%Y %H:%M:%S %z'))}",
+            f"Relatório emitido em: {_text(format_brasilia(generated_at))}",
             normal,
         ),
         Paragraph(f"Fonte: {_text(source_text(metadata.source))}", normal),
         Paragraph(_text(provenance_text(metadata)), heading),
         Paragraph(
-            "Geração informada do snapshot: " + _text(_timestamp(
+            "Geração do conjunto de dados: " + _text(_timestamp(
                 metadata.snapshot.generated_at if metadata.snapshot else None
             )), normal,
         ),
         Paragraph(
-            "Última importação local: " + _text(_timestamp(
+            "Última atualização dos dados: " + _text(_timestamp(
                 metadata.snapshot.imported_at if metadata.snapshot else None
             )), normal,
         ),
-        Paragraph(f"Recência: {_text(freshness_text(metadata.freshness))}", normal),
-        Paragraph("Sincronização com o Domínio não homologada para este conjunto.", normal),
+        Paragraph(f"Atualização: {_text(freshness_text(metadata.freshness))}", normal),
+        Paragraph(_text(sync_text(metadata)), normal),
     ]
     if filters:
         story.append(Paragraph('Filtros aplicados: ' + _text(' | '.join(filters)), normal))
     if metadata.generation_stale:
-        story.append(Paragraph("A geração informada do snapshot está fora da janela de recência; os dados podem estar desatualizados.", heading))
+        story.append(Paragraph("A geração do conjunto de dados está fora da janela de atualização; as informações podem estar desatualizadas.", heading))
     if kind == "asos":
         story.append(Paragraph(_text(aso_readiness_text(metadata)), heading))
     if kind == "asos" and unknown_employee_count:
@@ -178,8 +179,8 @@ def render_report(
                 _text(
                     f"Classificação funcional pendente para {unknown_employee_count} funcionário(s) "
                     "no conjunto de empresas consultado; "
-                    "ASOs desses vínculos não entram no relatório operacional. "
-                    "O relatório pode estar incompleto enquanto houver situações não classificadas."
+                    "os ASOs desses vínculos não entram no relatório operacional, "
+                    "que pode estar incompleto até a classificação ser concluída."
                 ),
                 heading,
             )

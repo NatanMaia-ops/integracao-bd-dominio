@@ -106,8 +106,11 @@ def test_dashboard_shows_import_delay_and_old_generation(tmp_path, monkeypatch):
     token = re.search(r'name="csrf" value="([^"]+)"', client.get("/login").text).group(1)
     assert client.post("/login", data={"user": "synthetic", "password": "synthetic-password", "csrf": token}, follow_redirects=False).status_code == 303
     page = client.get("/").text
-    assert "Importação local atrasada" in page and timestamp in page
-    assert "geração informada do snapshot está fora da janela" in page
+    from integracao_bd_dominio.provenance import format_brasilia
+    shown = format_brasilia(datetime.fromisoformat(timestamp), label=False)
+    assert "Importação local atrasada" in page and shown in page and "horário de Brasília" in page
+    assert "Os dados não são atualizados desde" in page  # alerta destacado só em atraso real
+    assert "geração do conjunto de dados está fora da janela" in page
     assert "Pessoa" not in page
 
 

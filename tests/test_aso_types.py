@@ -380,7 +380,7 @@ def test_html_pdf_complete_rows_multiplicity_and_canonical_links(typed_client, v
     for block, count in blocks.items():
         assert text.count(block) == count
     assert text.count("PessoaA2_") == len(expected)
-    assert "O relatório pode estar incompleto" in " ".join(
+    assert "pode estar incompleto até a classificação ser concluída" in " ".join(
         page.extract_text() for page in PdfReader(BytesIO(pdf.content)).pages
     ).replace("\n", " ")
     assert "EXCLUSIVO_" not in html.text
