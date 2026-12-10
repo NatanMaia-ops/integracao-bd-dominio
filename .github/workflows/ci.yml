@@ -9,6 +9,7 @@ on:
       - perf/perf-01-pos-me06
       - feature/ux01-admin-permissions
       - feature/ux02-operational-notices
+      - feature/ux03-company-identification
   pull_request:
     branches:
       - main
