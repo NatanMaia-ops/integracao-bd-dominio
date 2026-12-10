@@ -25,11 +25,14 @@ def published_snapshot():
         "companies": [{"codi_emp": 1, "nome_emp": "Empresa Sintetica Um"}, {"codi_emp": 2, "nome_emp": "Empresa Sintetica Dois"}],
         "employees": [
             {"codi_emp": 1, "i_empregados": 5, "i_filiais": 1, "nome": "Pessoa Sintetica Um", "situacao_funcional": "ativo"},
-            {"codi_emp": 2, "i_empregados": 5, "i_filiais": 1, "nome": "Pessoa Sintetica Dois", "situacao_funcional": "ativo"}],
+            {"codi_emp": 2, "i_empregados": 5, "i_filiais": 1, "nome": "Pessoa Sintetica Dois", "situacao_funcional": "ativo"},
+            {"codi_emp": 1, "i_empregados": 6, "i_filiais": 1, "nome": "Pessoa Sintetica Ferias", "situacao_funcional": "ferias"}],
         "vacations": [{"codi_emp": 1, "i_empregados": 5, "i_ferias_aquisitivos": 1, "data_inicio": None,
                        "data_fim": None, "limite_para_gozo": None}],
         "certificates": [{"codi_emp": c, "i_empregados": 5, "id_aso_origem": 1, "fonte_aso": "monitoramento_saude",
-                          "data": None, "tipo": None, "data_vencimento": None} for c in (1, 2)],
+                          "data": None, "tipo": None, "data_vencimento": None} for c in (1, 2)] + [
+            {"codi_emp": 1, "i_empregados": 6, "id_aso_origem": 2, "fonte_aso": "monitoramento_saude",
+             "data": "2025-01-10", "tipo": "Periodico", "data_vencimento": "2025-02-10"}],
     }
 
 

@@ -291,6 +291,7 @@ try:
         "employees": [
             {"codi_emp": 1, "i_empregados": 5, "i_filiais": 1, "nome": "Pessoa Sintetica Um", "situacao_funcional": "ativo"},
             {"codi_emp": 2, "i_empregados": 5, "i_filiais": 1, "nome": "Pessoa Sintetica Dois", "situacao_funcional": "ativo"},
+            {"codi_emp": 1, "i_empregados": 6, "i_filiais": 1, "nome": "Pessoa Sintetica Ferias", "situacao_funcional": "ferias"},
         ],
         "vacations": [
             {"codi_emp": 1, "i_empregados": 5, "i_ferias_aquisitivos": 1, "data_inicio": None, "data_fim": None, "limite_para_gozo": None},
@@ -299,6 +300,9 @@ try:
             {"codi_emp": c, "i_empregados": 5, "id_aso_origem": 1, "fonte_aso": "monitoramento_saude",
              "data": None, "tipo": None, "data_vencimento": None}
             for c in (1, 2)
+        ] + [
+            {"codi_emp": 1, "i_empregados": 6, "id_aso_origem": 2, "fonte_aso": "monitoramento_saude",
+             "data": "2025-01-10", "tipo": "Periodico", "data_vencimento": "2025-02-10"},
         ],
     }
     payload = sftp_payload.from_private_snapshot(value, allow_v3=True)
@@ -374,6 +378,26 @@ for kind in ("vacations", "asos"):
                 assert name in page, f"{kind} company {company} authorized data missing"
         else:
             assert name not in page, f"{kind} scope isolation failed (company {company})"
+
+# UX-02 (avisos e horario de Brasilia) e FUNC-01 (vinculo em ferias elegivel a ASO, sem aviso indevido).
+status, body = request("GET", "/?company=1")
+page = body.decode()
+head, _, about = page.partition('<details class="about-data">')
+assert status == 200 and about, "secao Sobre os dados ausente"
+assert "Dados atualizados" in head and "hor\u00e1rio de Bras\u00edlia" in head and "UTC+0000" not in page
+assert "Proced\u00eancia n\u00e3o confirmada" not in head and "n\u00e3o homologada" not in head
+assert 'role="alert"' not in page and "Classifica\u00e7\u00e3o funcional pendente" not in page
+assert re.search(r"ASOs vencidos.*?<strong[^>]*>1</strong>", page, re.DOTALL), "ASO do vinculo em ferias fora da contagem"
+status, html = request("GET", "/asos?company=1")
+page = html.decode()
+assert status == 200 and "Pessoa Sintetica Ferias" in page, "ASO do vinculo em ferias nao listado"
+assert "Classifica\u00e7\u00e3o funcional pendente" not in page
+status, pdf = request("GET", "/asos.pdf?company=1")
+assert status == 200 and pdf.startswith(b"%PDF-")
+for kind in ("vacations", "asos"):
+    status, html = request("GET", f"/{kind}?company=2")
+    assert status == 200 and "Pessoa Sintetica Ferias" not in html.decode(), f"{kind}: vinculo da empresa 1 vazou para a empresa 2"
+print("WEB_UX02_FUNC01_NOTICES_FERIAS=PASS")
 
 print("WEB_PERSISTENT_A1_SMOKE=PASS")
 """
