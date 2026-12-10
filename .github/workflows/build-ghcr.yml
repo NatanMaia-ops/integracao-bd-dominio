@@ -7,6 +7,7 @@ on:
       - main
       - feature/multiempresa
       - perf/perf-01-pos-me06
+      - feature/ux01-admin-permissions
   workflow_dispatch:
 
 concurrency:

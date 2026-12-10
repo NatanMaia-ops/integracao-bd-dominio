@@ -1,6 +1,9 @@
 # Estado atual — Integração BD Domínio (referência inicial)
 
-## Incremento ativo — PERF-01 (09/12/2026)
+## Incremento ativo — UX-01 (09/12/2026)
+Administração de usuários: listagem compacta (contador de empresas, lista expansível, busca por código/razão social) e permissões em lote de empresas e módulos (busca, seleção, prévia, confirmação explícita, aplicação atômica com verificação otimista de estado). **Implementação local concluída** na branch `feature/ux01-admin-permissions` (commit `3d8810a`, base PERF-01; regressão completa local: 3319 passed, 129 skipped, 0 failed; sem JavaScript, CSP `script-src 'none'` preservada; sem migração de esquema). **Homologação operacional pendente** (imagem candidata, staging e produção não executados). Decisão em [DECISOES.md](DECISOES.md) (UX-01).
+
+## PERF-01 (09/12/2026)
 Otimização de desempenho pós-ME06 implementada e validada localmente na branch `perf/perf-01-pos-me06` (3192 testes passaram, benchmarks sintéticos 131 empresas). Requisitos, resultados, riscos e limites em [PERF-01](incrementos/PERF-01-otimizacao-pos-me06.md). Não publicada: build, imagem e deploy aguardam autorização.
 
 ## I25.5B — trabalho em andamento
