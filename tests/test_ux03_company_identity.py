@@ -2,6 +2,7 @@
 
 import json
 import re
+import secrets
 import sqlite3
 from datetime import UTC, date, datetime, timedelta
 from io import BytesIO
@@ -219,7 +220,7 @@ def make_client(monkeypatch, database):
     monkeypatch.setenv("IBD_SQLITE_PATH", str(database))
     monkeypatch.setenv("IBD_WEB_USER", "synthetic")
     monkeypatch.setenv("IBD_WEB_PASSWORD", "synthetic-password")
-    monkeypatch.setenv("IBD_WEB_SESSION_SECRET", "synthetic-secret-for-tests-at-least-32")
+    monkeypatch.setenv("IBD_WEB_SESSION_SECRET", secrets.token_urlsafe(48))
 
     def make(policy):
         monkeypatch.setenv("IBD_WEB_COMPANY_AUTHORIZATION", policy)
