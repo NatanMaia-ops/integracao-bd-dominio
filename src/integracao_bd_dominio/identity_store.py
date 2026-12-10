@@ -4,6 +4,8 @@ Os métodos de administração recebem o ID de um ator já autenticado; o chamad
 deve comprovar a sessão. A autorização do ator é verificada na mesma transação.
 """
 
+import hashlib
+import json
 import re
 import sqlite3
 from contextlib import closing, contextmanager
@@ -27,6 +29,41 @@ class User:
     active: bool
     administrator: bool
     session_version: int
+
+
+@dataclass(frozen=True)
+class PermissionState:
+    """Visão do alvo restrita ao escopo do ator; permissões fora dele nunca aparecem aqui."""
+    user: User
+    modules: frozenset
+    companies: frozenset
+    actor_companies: frozenset
+    token: str
+
+
+@dataclass(frozen=True)
+class BatchResult:
+    granted_companies: int
+    revoked_companies: int
+    granted_modules: int
+    revoked_modules: int
+
+    @property
+    def changed(self):
+        return bool(self.granted_companies or self.revoked_companies or self.granted_modules or self.revoked_modules)
+
+
+class StateConflictError(RuntimeError):
+    """O estado de permissões mudou entre a prévia e a confirmação."""
+
+
+MAX_BATCH_COMPANIES = 20000
+
+
+def _company_id(value):
+    if type(value) is not int or not 0 <= value <= 9223372036854775807:
+        raise ValueError("Empresa inválida")
+    return value
 
 
 def normalize_login(value):
@@ -251,6 +288,69 @@ class IdentityStore:
                 changed = db.execute(f"DELETE FROM {table} WHERE user_id=? AND {column}=?", (user_id, value)).rowcount
                 if changed:
                     db.execute("UPDATE users SET session_version=session_version+1 WHERE id=?", (user_id,))
+
+    @staticmethod
+    def _permission_state(db, actor, user_id):
+        user = IdentityStore._user(db.execute(
+            "SELECT id,login,active,administrator,session_version FROM users WHERE id=?", (user_id,)).fetchone())
+        if user is None:
+            raise ValueError("Usuário inexistente")
+        actor_companies = frozenset(row[0] for row in db.execute(
+            "SELECT company_id FROM user_company_permissions WHERE user_id=?", (actor,)))
+        companies = frozenset(row[0] for row in db.execute(
+            "SELECT company_id FROM user_company_permissions WHERE user_id=?", (user_id,))) & actor_companies
+        modules = frozenset(row[0] for row in db.execute(
+            "SELECT module FROM user_module_permissions WHERE user_id=?", (user_id,)))
+        token = hashlib.sha256(json.dumps(
+            [sorted(companies), sorted(modules), sorted(actor_companies)], separators=(",", ":")).encode()).hexdigest()[:32]
+        return PermissionState(user, modules, companies, actor_companies, token)
+
+    def permission_state(self, actor, user_id, *, actor_version=None):
+        """Leitura transacional do estado editável (alvo restrito ao escopo do ator)."""
+        with closing(self._connect()) as db:
+            db.execute("BEGIN")
+            self._admin(db, actor, actor_version)
+            return self._permission_state(db, actor, user_id)
+
+    def apply_permission_batch(self, actor, user_id, *, companies, modules, token, catalog, actor_version):
+        """Define, em uma única transação, o conjunto desejado de empresas (dentro do escopo do ator) e módulos.
+
+        `companies` é o conjunto desejado explícito; permissões do alvo fora do escopo do ator são preservadas.
+        `token` é o estado que o administrador viu; divergência na mesma transação gera StateConflictError.
+        Concessões exigem empresa presente em `catalog` (snapshot fixado) e no escopo do ator.
+        """
+        if type(actor_version) is not int or not isinstance(token, str):
+            raise PermissionError("Operação não autorizada")
+        if not isinstance(companies, (set, frozenset)) or not isinstance(modules, (set, frozenset)) \
+                or len(companies) > MAX_BATCH_COMPANIES:
+            raise ValueError("Lote inválido")
+        desired = frozenset(_company_id(item) for item in companies)
+        desired_modules = frozenset(modules)
+        if not all(type(item) is str for item in desired_modules) or not desired_modules <= _MODULES:
+            raise ValueError("Módulo inválido")
+        catalog = frozenset(_company_id(item) for item in catalog)
+        with self._transaction() as db:
+            self._admin(db, actor, actor_version)
+            state = self._permission_state(db, actor, user_id)
+            if state.token != token:
+                raise StateConflictError("Permissões alteradas desde a prévia")
+            if not desired <= state.actor_companies:
+                raise PermissionError("Operação não autorizada")
+            grant, revoke = desired - state.companies, state.companies - desired
+            if not grant <= catalog:
+                raise ValueError("Empresa inexistente no snapshot")
+            grant_modules, revoke_modules = desired_modules - state.modules, state.modules - desired_modules
+            db.executemany("INSERT INTO user_company_permissions(user_id,company_id) VALUES (?,?)",
+                           [(user_id, item) for item in sorted(grant)])
+            db.executemany("INSERT INTO user_module_permissions(user_id,module) VALUES (?,?)",
+                           [(user_id, item) for item in sorted(grant_modules)])
+            db.executemany("DELETE FROM user_company_permissions WHERE user_id=? AND company_id=?",
+                           [(user_id, item) for item in sorted(revoke)])
+            db.executemany("DELETE FROM user_module_permissions WHERE user_id=? AND module=?",
+                           [(user_id, item) for item in sorted(revoke_modules)])
+            if revoke or revoke_modules:
+                db.execute("UPDATE users SET session_version=session_version+1 WHERE id=?", (user_id,))
+            return BatchResult(len(grant), len(revoke), len(grant_modules), len(revoke_modules))
 
     def permissions(self, user_id):
         with closing(self._connect()) as db:

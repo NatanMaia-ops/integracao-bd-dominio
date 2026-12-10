@@ -38,7 +38,8 @@ from integracao_bd_dominio.aso_types import (
 )
 from integracao_bd_dominio.demo_data import DemoSource, ReportSource
 from integracao_bd_dominio.company_access import AuthorizedSource, parse_company_access
-from integracao_bd_dominio.identity_store import IdentityStore
+from integracao_bd_dominio.admin_permissions import FormError, clean_query, matches, parse_permission_form, read_body
+from integracao_bd_dominio.identity_store import IdentityStore, StateConflictError
 from integracao_bd_dominio.limits import ReportLimitError, data_limits
 from integracao_bd_dominio.pdf_reports import render_report
 from integracao_bd_dominio.provenance import (
@@ -794,12 +795,22 @@ def create_app(source: ReportSource | None = None) -> FastAPI:
                          for user, modules, assigned in users]
                 companies = [item for item in request.state.admin_company_source.companies()
                              if type(item.get("id")) is int and item["id"] in actor_companies]
+                query = clean_query(request.query_params.get("q", ""))
+            except FormError:
+                return HTMLResponse("Busca inválida", status_code=400)
             except PermissionError:
                 return HTMLResponse("Acesso não autorizado", status_code=403)
             except (sqlite3.Error, OSError, ValueError, TypeError):
                 return HTMLResponse("Não foi possível consultar usuários", status_code=503)
+            names = {item["id"]: item["name"] for item in companies}
+            matching = {}
+            if query:
+                for user, _, assigned in users:
+                    matching[user.id] = {cid for cid in assigned
+                                         if matches({"id": cid, "name": names.get(cid, "")}, query)}
+                users = [row for row in users if matching[row[0].id] or query.casefold() in row[0].login]
             return templates.TemplateResponse(request, "admin_users.html", {
-                "users": users, "companies": companies,
+                "users": users, "companies": companies, "query": query, "matching": matching,
                 "actor_id": actor,
                 "csrf": request.session.get("logout_csrf", ""),
                 "meta": page_meta(request),
@@ -860,6 +871,115 @@ def create_app(source: ReportSource | None = None) -> FastAPI:
             except (sqlite3.Error, OSError):
                 return HTMLResponse("Não foi possível aplicar a alteração", status_code=503)
             return RedirectResponse("/admin/users?updated=1", status_code=303)
+
+        def _permission_page(request, actor, version, user_id):
+            """Estado editável do alvo e catálogo do snapshot fixado, ambos restritos ao escopo do ator."""
+            state = identity_store.permission_state(actor, user_id, actor_version=version)
+            catalog = {item["id"]: item["name"] for item in request.state.admin_company_source.companies()
+                       if type(item.get("id")) is int}
+            scope = {cid: name for cid, name in catalog.items() if cid in state.actor_companies}
+            rows = [{"id": cid, "name": name, "orphan": False} for cid, name in scope.items()]
+            rows += [{"id": cid, "name": "não consta no snapshot", "orphan": True}
+                     for cid in state.companies if cid not in catalog]
+            rows.sort(key=lambda row: row["id"])
+            return state, catalog, scope, rows
+
+        def _permission_response(request, state, rows, selected, modules, query, token, mode, *,
+                                 notice=None, status_code=200):
+            by_id = {row["id"]: row for row in rows}
+            shown = [row for row in rows if matches(row, query)]
+            shown_ids = {row["id"] for row in shown}
+            diff = {
+                "grant": [by_id[c] for c in sorted(selected - state.companies)],
+                "revoke": [by_id[c] for c in sorted(state.companies - selected)],
+                "grant_modules": sorted(modules - state.modules),
+                "revoke_modules": sorted(state.modules - modules),
+            }
+            diff["empty"] = not any(diff.values())
+            return templates.TemplateResponse(request, "admin_user_permissions.html", {
+                "target": state.user, "rows": rows, "shown": shown, "selected": selected,
+                "modules": modules, "query": query, "token": token, "mode": mode, "diff": diff,
+                "hidden_selected": sorted(selected - shown_ids), "notice": notice,
+                "catalog_total": sum(1 for row in rows if not row["orphan"]),
+                "kept_hidden": sum(1 for c in selected if c not in shown_ids),
+                "unchanged": len(state.companies & selected),
+                "csrf": request.session.get("logout_csrf", ""),
+                "meta": page_meta(request),
+            }, status_code=status_code)
+
+        @app.get("/admin/users/{user_id}/permissions", response_class=HTMLResponse)
+        def admin_user_permissions(request: Request, user_id: str):
+            actor = authenticated_actor_id(request)
+            if not request.state.is_admin:
+                return HTMLResponse("Acesso não autorizado", status_code=403)
+            try:
+                query = clean_query(request.query_params.get("q", ""))
+                state, _, _, rows = _permission_page(request, actor, request.session.get("session_version"), user_id)
+            except FormError:
+                return HTMLResponse("Busca inválida", status_code=400)
+            except PermissionError:
+                return HTMLResponse("Acesso não autorizado", status_code=403)
+            except ValueError:
+                return HTMLResponse("Usuário inexistente", status_code=404)
+            except (sqlite3.Error, OSError, TypeError):
+                return HTMLResponse("Não foi possível consultar usuários", status_code=503)
+            return _permission_response(request, state, rows, set(state.companies), set(state.modules),
+                                        query, state.token, "edit")
+
+        @app.post("/admin/users/{user_id}/permissions")
+        async def admin_user_permissions_update(request: Request, user_id: str):
+            actor = authenticated_actor_id(request)
+            if not request.state.is_admin or not _request_origin_valid(request):
+                return HTMLResponse("Acesso não autorizado", status_code=403)
+            try:
+                form = parse_permission_form(await read_body(request), request.headers.get("content-type"))
+            except FormError:
+                return HTMLResponse("Solicitação inválida", status_code=400)
+            expected = request.session.get("logout_csrf", "")
+            if not expected or not secrets.compare_digest(form.csrf, expected):
+                return HTMLResponse("Solicitação inválida", status_code=403)
+            version = request.session.get("session_version")
+            try:
+                try:
+                    state, catalog, scope, rows = await run_in_threadpool(
+                        _permission_page, request, actor, version, user_id)
+                except ValueError:
+                    return HTMLResponse("Usuário inexistente", status_code=404)
+                allowed = {row["id"] for row in rows}
+                if not form.selected <= allowed:
+                    return HTMLResponse("Solicitação inválida", status_code=400)
+                selected, modules = set(form.selected), set(form.modules)
+                if form.step == "select_filtered":
+                    selected |= {row["id"] for row in rows if not row["orphan"] and matches(row, form.query)}
+                elif form.step == "select_all":
+                    selected |= set(scope)
+                elif form.step == "clear":
+                    selected = set()
+                elif form.step in {"preview", "apply"}:
+                    if form.token != state.token and form.step == "preview":
+                        raise StateConflictError("Permissões alteradas desde a abertura da página")
+                    if form.step == "apply":
+                        if not form.confirm:
+                            return HTMLResponse("Confirmação explícita obrigatória", status_code=400)
+                        result = await run_in_threadpool(
+                            lambda: identity_store.apply_permission_batch(
+                                actor, user_id, companies=frozenset(selected), modules=frozenset(modules),
+                                token=form.token, catalog=frozenset(catalog), actor_version=version))
+                        return RedirectResponse("/admin/users?updated=" + ("1" if result.changed else "none"),
+                                                status_code=303)
+                    return _permission_response(request, state, rows, selected, modules, form.query,
+                                                form.token, "preview")
+                return _permission_response(request, state, rows, selected, modules, form.query, form.token, "edit")
+            except StateConflictError:
+                return HTMLResponse(
+                    "As permissões mudaram desde que a página foi aberta. Nada foi aplicado; "
+                    "reabra o gerenciamento para revisar o estado atual.", status_code=409)
+            except PermissionError:
+                return HTMLResponse("Acesso não autorizado", status_code=403)
+            except ValueError:
+                return HTMLResponse("Não foi possível aplicar a alteração; confira os dados", status_code=400)
+            except (sqlite3.Error, OSError, TypeError):
+                return HTMLResponse("Não foi possível aplicar a alteração", status_code=503)
 
     def _company_status(request, companies):
         """Estado por empresa: atualização válida mais recente; vazio válido distinto de desatualizado."""

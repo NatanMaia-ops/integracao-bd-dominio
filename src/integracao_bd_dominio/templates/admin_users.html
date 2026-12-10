@@ -11,6 +11,12 @@
   <span class="count-pill">{{ users|length }} {{ 'usuário' if users|length == 1 else 'usuários' }}</span>
 </div>
 
+{% if request.query_params.get('updated') == 'none' %}
+<div class="notice notice-standalone" role="status">
+  {{ icon('info') }}
+  <span><strong>Nenhuma alteração efetiva.</strong> A seleção era idêntica às permissões atuais.</span>
+</div>
+{% endif %}
 {% if request.query_params.get('updated') == '1' %}
 <div class="notice notice-success notice-standalone" role="status">
   {{ icon('check') }}
@@ -38,7 +44,6 @@
   </form>
 </section>
 
-{% set company_ids = companies|map(attribute='id')|list %}
 {% set company_names = {} %}
 {% for c in companies %}{% set _ = company_names.update({c.id: c.name}) %}{% endfor %}
 
@@ -50,6 +55,13 @@
     </div>
     <span class="hint">Clique em "Gerenciar" em cada linha para editar permissões e ações individuais</span>
   </div>
+
+  <form method="get" action="/admin/users" class="admin-search" role="search">
+    <label class="form-label" for="user-q">Buscar usuário ou empresa (código ou razão social)</label>
+    <input class="form-control" id="user-q" name="q" value="{{ query }}" maxlength="100" placeholder="ex.: 42 ou Exemplo">
+    <button class="btn btn-secondary btn-sm" type="submit">{{ icon('filter', 'app-icon app-icon-sm') }} Buscar</button>
+    {% if query %}<a class="btn btn-secondary btn-sm" href="/admin/users">Limpar busca</a>{% endif %}
+  </form>
 
   <div class="table-responsive" tabindex="0" role="region" aria-label="Tabela de usuários e permissões">
     <table class="table admin-users-table">
@@ -96,15 +108,18 @@
             </div>
           </td>
           <td>
-            <div class="scope-pills">
-              {% if user_companies %}
+            {% if user_companies %}
+            <details class="company-details">
+              <summary><strong>{{ user_companies|length }}</strong> {{ 'empresa' if user_companies|length == 1 else 'empresas' }}{% if query and matching.get(user.id) %} · {{ matching[user.id]|length }} na busca{% endif %}</summary>
+              <ul class="company-list">
                 {% for cid in user_companies %}
-                <span class="scope-pill">{{ cid }}{% if cid in company_names %} — {{ company_names[cid] }}{% endif %}</span>
+                <li{% if cid in matching.get(user.id, []) %} class="company-match"{% endif %}><span class="perm-code">{{ cid }}</span>{% if cid in company_names %} {{ company_names[cid] }}{% endif %}</li>
                 {% endfor %}
-              {% else %}
-                <span class="scope-empty">Nenhuma</span>
-              {% endif %}
-            </div>
+              </ul>
+            </details>
+            {% else %}
+              <span class="scope-empty">Nenhuma</span>
+            {% endif %}
           </td>
           <td class="col-actions">
             <input type="checkbox" class="user-edit-toggle" id="edit-user-{{ user.id }}" aria-label="Gerenciar permissões de {{ user.login }}">
@@ -143,40 +158,11 @@
               </div>
 
               <div class="user-controls-grid">
-                <form method="post" action="/admin/users" class="user-control-form">
-                  <input type="hidden" name="csrf" value="{{ csrf }}">
-                  <input type="hidden" name="action" value="module">
-                  <input type="hidden" name="user_id" value="{{ user.id }}">
-                  <label class="form-label" for="mod-{{ user.id }}">Módulo</label>
-                  <select class="form-select" id="mod-{{ user.id }}" name="module">
-                    <option value="vacations">Férias</option>
-                    <option value="asos">ASO</option>
-                  </select>
-                  <div class="user-control-actions">
-                    <button class="btn btn-secondary btn-sm" type="submit" name="value" value="grant">Conceder</button>
-                    <button class="btn btn-danger-outline btn-sm" type="submit" name="value" value="revoke">Revogar</button>
-                  </div>
-                </form>
-
-                <form method="post" action="/admin/users" class="user-control-form">
-                  <input type="hidden" name="csrf" value="{{ csrf }}">
-                  <input type="hidden" name="action" value="company">
-                  <input type="hidden" name="user_id" value="{{ user.id }}">
-                  <label class="form-label" for="comp-{{ user.id }}">Empresa</label>
-                  <select class="form-select" id="comp-{{ user.id }}" name="company" required>
-                    <option value="">Selecione uma empresa</option>
-                    {% for company in companies %}
-                    <option value="{{ company.id }}">{{ company.id }} — {{ company.name }}</option>
-                    {% endfor %}
-                    {% for company_id in user_companies if company_id not in company_ids %}
-                    <option value="{{ company_id }}">{{ company_id }} — não consta no snapshot</option>
-                    {% endfor %}
-                  </select>
-                  <div class="user-control-actions">
-                    <button class="btn btn-secondary btn-sm" type="submit" name="value" value="grant">Conceder</button>
-                    <button class="btn btn-danger-outline btn-sm" type="submit" name="value" value="revoke">Revogar</button>
-                  </div>
-                </form>
+                <div class="user-control-form">
+                  <span class="form-label">Módulos e empresas</span>
+                  <a class="btn btn-primary btn-sm" href="/admin/users/{{ user.id }}/permissions">{{ icon('sliders', 'app-icon app-icon-sm') }} Gerenciar permissões em lote</a>
+                  <span class="hint">Seleção múltipla com busca, prévia e confirmação.</span>
+                </div>
 
                 <form method="post" action="/admin/users" class="user-control-form">
                   <input type="hidden" name="csrf" value="{{ csrf }}">

@@ -1788,3 +1788,112 @@ button, a, input, select {
     transition-duration: 0.01ms !important;
   }
 }
+
+/* UX-01: listagem compacta e permissões em lote (sem JavaScript) */
+.admin-search {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 10px;
+  padding: 0 14px 12px;
+}
+
+.admin-search .form-control {
+  max-width: 320px;
+}
+
+.company-details summary {
+  cursor: pointer;
+  font-size: 0.82rem;
+  white-space: nowrap;
+}
+
+.company-list,
+.perm-list,
+.perm-diff-list {
+  list-style: none;
+  margin: 6px 0 0;
+  padding: 0;
+}
+
+.company-list {
+  max-height: 220px;
+  overflow: auto;
+  min-width: 260px;
+  font-size: 0.78rem;
+}
+
+.company-list li {
+  padding: 2px 4px;
+}
+
+.company-match {
+  background: var(--soft);
+  border-radius: 4px;
+}
+
+.perm-code {
+  display: inline-block;
+  min-width: 3.2em;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.perm-form {
+  padding: 16px;
+}
+
+.perm-toolbar,
+.perm-counts,
+.perm-actions,
+.perm-confirm,
+.perm-modules {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.perm-search {
+  flex: 1 1 260px;
+}
+
+.perm-counts {
+  align-items: center;
+}
+
+.perm-modules,
+.perm-list-wrap {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 10px 12px;
+}
+
+.perm-list {
+  max-height: 420px;
+  overflow: auto;
+}
+
+.perm-list li {
+  padding: 3px 0;
+}
+
+.perm-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+}
+
+.perm-diff {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 16px;
+  margin-bottom: 12px;
+}
+
+.perm-diff-list {
+  max-height: 320px;
+  overflow: auto;
+}

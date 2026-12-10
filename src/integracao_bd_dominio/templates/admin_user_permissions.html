@@ -1,0 +1,102 @@
+{% extends "base.html" %}
+{% from "components/icons.html" import icon %}
+{% block title %}Permissões de {{ target.login }}{% endblock %}
+{% block breadcrumb %}<a href="/admin/users">Administração de usuários</a> / Permissões de {{ target.login }}{% endblock %}
+{% macro state_fields() %}
+  <input type="hidden" name="csrf" value="{{ csrf }}">
+  <input type="hidden" name="token" value="{{ token }}">
+{% endmacro %}
+{% block content %}
+<div class="page-heading">
+  <div>
+    <h1>Permissões de {{ target.login }}</h1>
+    <p class="page-subtitle">Selecione módulos e empresas. Nada é gravado até a revisão e a confirmação explícita.</p>
+  </div>
+  <a class="btn btn-secondary btn-sm" href="/admin/users">Voltar aos usuários</a>
+</div>
+
+{% if mode == 'edit' %}
+<form method="post" action="/admin/users/{{ target.id }}/permissions" class="surface perm-form" aria-label="Seleção de permissões">
+  {{ state_fields() }}
+  <div class="perm-toolbar">
+    <div class="perm-search">
+      <label class="form-label" for="perm-q">Buscar por código ou razão social</label>
+      <input class="form-control" id="perm-q" name="q" value="{{ query }}" maxlength="100" placeholder="ex.: 42 ou Exemplo">
+    </div>
+    <button class="btn btn-primary btn-sm" type="submit" name="step" value="filter">{{ icon('filter', 'app-icon app-icon-sm') }} Buscar</button>
+    <button class="btn btn-secondary btn-sm" type="submit" name="step" value="select_filtered">Selecionar os {{ shown|length }} resultados filtrados</button>
+    <button class="btn btn-secondary btn-sm" type="submit" name="step" value="select_all">Selecionar todas as {{ catalog_total }} empresas atuais</button>
+    <button class="btn btn-danger-outline btn-sm" type="submit" name="step" value="clear">Limpar empresas</button>
+  </div>
+
+  <div class="perm-counts" role="status">
+    <span class="count-pill"><strong>{{ selected|length }}</strong>&nbsp;selecionadas de {{ rows|length }}</span>
+    <span class="hint">{{ shown|length }} exibidas{% if query %} para “{{ query }}”{% endif %}{% if kept_hidden %}; {{ kept_hidden }} selecionadas fora do filtro foram preservadas{% endif %}.</span>
+  </div>
+  <p class="hint">“Resultados filtrados” afeta somente as empresas exibidas; “todas as empresas atuais” seleciona as empresas hoje presentes no snapshot dentro do seu escopo. Empresas cadastradas no futuro não são concedidas automaticamente.</p>
+
+  <fieldset class="perm-modules">
+    <legend class="form-label">Módulos</legend>
+    <label class="perm-check"><input type="checkbox" name="mod" value="vacations"{% if 'vacations' in modules %} checked{% endif %}> Férias</label>
+    <label class="perm-check"><input type="checkbox" name="mod" value="asos"{% if 'asos' in modules %} checked{% endif %}> ASOs</label>
+  </fieldset>
+
+  <fieldset class="perm-list-wrap">
+    <legend class="form-label">Empresas</legend>
+    {% if shown %}
+    <ul class="perm-list">
+      {% for row in shown %}
+      <li><label class="perm-check"><input type="checkbox" name="sel" value="{{ row.id }}"{% if row.id in selected %} checked{% endif %}>
+        <span class="perm-code">{{ row.id }}</span> <span>{{ row.name }}</span></label></li>
+      {% endfor %}
+    </ul>
+    {% else %}
+    <p class="scope-empty">Nenhuma empresa corresponde à busca.</p>
+    {% endif %}
+  </fieldset>
+  {% for cid in hidden_selected %}<input type="hidden" name="sel" value="{{ cid }}">{% endfor %}
+
+  <div class="perm-actions">
+    <button class="btn btn-primary" type="submit" name="step" value="preview">Revisar alterações</button>
+  </div>
+</form>
+
+{% else %}
+<section class="surface perm-form" aria-labelledby="preview-heading">
+  <div class="section-heading"><h2 id="preview-heading">Revisar alterações</h2>
+    <span class="section-meta">{{ selected|length }} empresas selecionadas · {{ unchanged }} mantidas</span></div>
+  {% if diff.empty %}
+  <div class="notice notice-standalone" role="status">{{ icon('info') }}<span><strong>Nenhuma alteração efetiva.</strong> A seleção é idêntica às permissões atuais.</span></div>
+  {% else %}
+  <div class="perm-diff">
+    <div><h3>Concessões ({{ diff.grant|length + diff.grant_modules|length }})</h3>
+      <ul class="perm-diff-list">
+        {% for m in diff.grant_modules %}<li>Módulo {{ 'Férias' if m == 'vacations' else 'ASOs' }}</li>{% endfor %}
+        {% for row in diff.grant %}<li><span class="perm-code">{{ row.id }}</span> {{ row.name }}</li>{% endfor %}
+        {% if not diff.grant and not diff.grant_modules %}<li class="scope-empty">Nenhuma</li>{% endif %}
+      </ul></div>
+    <div><h3>Revogações ({{ diff.revoke|length + diff.revoke_modules|length }})</h3>
+      <ul class="perm-diff-list">
+        {% for m in diff.revoke_modules %}<li>Módulo {{ 'Férias' if m == 'vacations' else 'ASOs' }}</li>{% endfor %}
+        {% for row in diff.revoke %}<li><span class="perm-code">{{ row.id }}</span> {{ row.name }}</li>{% endfor %}
+        {% if not diff.revoke and not diff.revoke_modules %}<li class="scope-empty">Nenhuma</li>{% endif %}
+      </ul></div>
+  </div>
+  {% if diff.revoke or diff.revoke_modules %}
+  <div class="notice notice-warning notice-standalone" role="alert">{{ icon('alert') }}<span>Revogações encerram as sessões ativas de <strong>{{ target.login }}</strong>.</span></div>
+  {% endif %}
+  {% endif %}
+  <form method="post" action="/admin/users/{{ target.id }}/permissions" class="perm-confirm">
+    {{ state_fields() }}
+    <input type="hidden" name="q" value="{{ query }}">
+    {% for row in rows if row.id in selected %}<input type="hidden" name="sel" value="{{ row.id }}">{% endfor %}
+    {% for m in modules|sort %}<input type="hidden" name="mod" value="{{ m }}">{% endfor %}
+    {% if not diff.empty %}
+    <label class="perm-check"><input type="checkbox" name="confirm" value="yes" required> Confirmo aplicar estas concessões e revogações.</label>
+    <button class="btn btn-primary" type="submit" name="step" value="apply">Aplicar alterações</button>
+    {% endif %}
+    <button class="btn btn-secondary" type="submit" name="step" value="filter" formnovalidate>Voltar e editar</button>
+  </form>
+</section>
+{% endif %}
+{% endblock %}
