@@ -1,7 +1,13 @@
 # Estado atual — Integração BD Domínio (referência inicial)
 
-## Incremento ativo — UX-01 (09/12/2026)
-Administração de usuários: listagem compacta (contador de empresas, lista expansível, busca por código/razão social) e permissões em lote de empresas e módulos (busca, seleção, prévia, confirmação explícita, aplicação atômica com verificação otimista de estado). **Implementação local concluída** na branch `feature/ux01-admin-permissions` (commit `3d8810a`, base PERF-01; regressão completa local: 3319 passed, 129 skipped, 0 failed; sem JavaScript, CSP `script-src 'none'` preservada; sem migração de esquema). **Homologação operacional pendente** (imagem candidata, staging e produção não executados). Decisão em [DECISOES.md](DECISOES.md) (UX-01).
+## Incremento ativo — UX-01 (encerrado operacionalmente em 10/12/2026)
+Administração de usuários: listagem compacta e permissões em lote de empresas e módulos, sem JavaScript (CSP `script-src 'none'` preservada), sem migração de esquema. Branch `feature/ux01-admin-permissions`.
+
+**Evidências confirmadas (informadas pelo operador):** regressão 3319 passed, 129 skipped, 0 failed; CI Linux, Windows e Gitleaks aprovados; homologação do artefato publicado aprovada; digest implantado `sha256:6b3c48953e849fab84c45935f389eb6877a04534d061955e1f42ce3d281ec3b9`; staging homologado visualmente (criação de usuário e concessão de permissões em lote); backup de produção `/root/ibd-prod-backups/20261210T023910Z-pre-ux01` com integridade verificada; `UX01_PRODUCTION_DEPLOY=PASS`; domínio oficial com HTTP 200; web e receiver saudáveis; timers operacionais ativos; proxy temporário de homologação removido.
+
+**Limite:** a revogação manual em staging não foi concluída por rate limiting (HTTP 429); a revogação está coberta apenas por testes automatizados.
+
+**Pendências:** confirmar a próxima sincronização automática; validação visual final em produção; aceite do cliente. **Backlog:** AUTH-01 (rate limiting de autenticação com IP compartilhado pelo proxy), ver [DECISOES.md](DECISOES.md); não autoriza implementação.
 
 ## PERF-01 (09/12/2026)
 Otimização de desempenho pós-ME06 implementada e validada localmente na branch `perf/perf-01-pos-me06` (3192 testes passaram, benchmarks sintéticos 131 empresas). Requisitos, resultados, riscos e limites em [PERF-01](incrementos/PERF-01-otimizacao-pos-me06.md). Não publicada: build, imagem e deploy aguardam autorização.
