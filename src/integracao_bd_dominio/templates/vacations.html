@@ -1,6 +1,7 @@
 {% extends "base.html" %}
 {% from "components/icons.html" import icon %}
 {% from "components/status.html" import badge %}
+{% from "components/company.html" import options as company_options, search as company_search, cnpj as cnpj_text %}
 {% block title %}Férias{% endblock %}
 {% block breadcrumb %}Relatório de férias{% endblock %}
 {% block content %}
@@ -24,13 +25,12 @@
     {% endif %}
   </div>
   <form method="get" class="filter-grid filter-grid-vacations">
+    {{ company_search(busca, company_matched, company_total) }}
     <div>
       <label class="form-label" for="company">Empresa</label>
       <select class="form-select" id="company" name="company">
         <option value="">Todas as empresas</option>
-        {% for item in companies %}
-        <option value="{{ item.id }}" {% if company == item.id %}selected{% endif %}>{{ item.name }}</option>
-        {% endfor %}
+        {{ company_options(companies, company) }}
       </select>
     </div>
     <div>
@@ -75,6 +75,8 @@
       <thead>
         <tr>
           <th>Empresa</th>
+          <th>CNPJ</th>
+          <th>Domínio</th>
           <th>Funcionário</th>
           <th>Período aquisitivo</th>
           <th>Prazo concessivo</th>
@@ -93,6 +95,8 @@
       {% for row in rows %}
         <tr>
           <td><span class="cell-strong">{{ row.company }}</span></td>
+          <td class="cell-nowrap">{{ cnpj_text(row.get('company_cnpj')) }}</td>
+          <td class="cell-nowrap">{{ row.company_id }}</td>
           <td>{{ row.employee }}{% if row.functional_status == 'desconhecida' %}<small class="cell-subnote">Situação funcional não confirmada</small>{% endif %}</td>
           <td>
             <span class="date-range">{{ row.period_start.strftime('%d/%m/%Y') if row.period_start else 'Informação ausente' }}<span>a</span>{{ row.period_end.strftime('%d/%m/%Y') if row.period_end else 'Informação ausente' }}</span>
@@ -110,7 +114,7 @@
         </tr>
       {% else %}
         <tr>
-          <td colspan="13">
+          <td colspan="15">
             <div class="empty-state">
               <span class="empty-state-icon">{{ icon('calendar', 'app-icon app-icon-lg') }}</span>
               <strong>Nenhum período encontrado</strong>

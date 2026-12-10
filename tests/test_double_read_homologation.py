@@ -66,7 +66,7 @@ def _create_source_db(path: Path, *, num_employees: int = 2) -> Path:
     try:
         conn.executescript(
             """
-            CREATE TABLE geempre (codi_emp INTEGER PRIMARY KEY, nome_emp TEXT NOT NULL);
+            CREATE TABLE geempre (codi_emp INTEGER PRIMARY KEY, nome_emp TEXT NOT NULL, cgce_emp TEXT);
             CREATE TABLE fofiliais (codi_emp INTEGER NOT NULL, i_filiais INTEGER NOT NULL, nome TEXT NOT NULL, PRIMARY KEY (codi_emp, i_filiais));
             CREATE TABLE foempregados (
                 codi_emp INTEGER NOT NULL, i_empregados INTEGER NOT NULL, i_filiais INTEGER NOT NULL,
@@ -95,7 +95,7 @@ def _create_source_db(path: Path, *, num_employees: int = 2) -> Path:
             );
             """
         )
-        conn.execute("INSERT INTO geempre VALUES (1, 'Empresa Sintetica 1')")
+        conn.execute("INSERT INTO geempre (codi_emp, nome_emp) VALUES (1, 'Empresa Sintetica 1')")
         conn.execute("INSERT INTO fofiliais VALUES (1, 1, 'Matriz')")
         for idx in range(1, num_employees + 1):
             conn.execute(

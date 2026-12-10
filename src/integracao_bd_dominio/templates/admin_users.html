@@ -44,8 +44,8 @@
   </form>
 </section>
 
-{% set company_names = {} %}
-{% for c in companies %}{% set _ = company_names.update({c.id: c.name}) %}{% endfor %}
+{% set company_items = {} %}
+{% for c in companies %}{% set _ = company_items.update({c.id: c}) %}{% endfor %}
 
 <section class="surface report-surface" aria-labelledby="users-table-heading">
   <div class="section-heading results-heading">
@@ -57,8 +57,8 @@
   </div>
 
   <form method="get" action="/admin/users" class="admin-search" role="search">
-    <label class="form-label" for="user-q">Buscar usuário ou empresa (código ou razão social)</label>
-    <input class="form-control" id="user-q" name="q" value="{{ query }}" maxlength="100" placeholder="ex.: 42 ou Exemplo">
+    <label class="form-label" for="user-q">Buscar usuário ou empresa (nome, CNPJ ou código)</label>
+    <input class="form-control" id="user-q" name="q" value="{{ query }}" maxlength="100" placeholder="ex.: 42, Exemplo ou 11.222.333/0001-81">
     <button class="btn btn-secondary btn-sm" type="submit">{{ icon('filter', 'app-icon app-icon-sm') }} Buscar</button>
     {% if query %}<a class="btn btn-secondary btn-sm" href="/admin/users">Limpar busca</a>{% endif %}
   </form>
@@ -113,7 +113,7 @@
               <summary><strong>{{ user_companies|length }}</strong> {{ 'empresa' if user_companies|length == 1 else 'empresas' }}{% if query and matching.get(user.id) %} · {{ matching[user.id]|length }} na busca{% endif %}</summary>
               <ul class="company-list">
                 {% for cid in user_companies %}
-                <li{% if cid in matching.get(user.id, []) %} class="company-match"{% endif %}><span class="perm-code">{{ cid }}</span>{% if cid in company_names %} {{ company_names[cid] }}{% endif %}</li>
+                <li{% if cid in matching.get(user.id, []) %} class="company-match"{% endif %}><span class="perm-code">{{ cid }}</span>{% if cid in company_items %} {{ company_short(company_items[cid]) }}{% endif %}</li>
                 {% endfor %}
               </ul>
             </details>

@@ -11,6 +11,7 @@ from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from uuid import UUID
 
+from integracao_bd_dominio.company_identity import is_valid_cnpj
 from integracao_bd_dominio.limits import data_limits
 from integracao_bd_dominio.report_rules import FUNCTIONAL_STATUSES
 
@@ -58,6 +59,7 @@ OPTIONAL = {
 }
 DATE_FIELDS = {"data_inicio", "data_fim", "limite_para_gozo", "data", "data_vencimento"}
 EXTRA_FIELDS = {
+    "companies": {"cnpj": (str,)},
     "vacations": {
         "situacao": (str, int),
         "dias_direito": (int, float),
@@ -148,6 +150,8 @@ def validate_snapshot(snapshot, *, allow_v3=False):
                         date.fromisoformat(value)
                     except ValueError as error:
                         raise ValueError(f"Data inválida: {table}.{field}") from error
+            if table == "companies" and "cnpj" in row and (version != 3 or not is_valid_cnpj(row["cnpj"])):
+                raise ValueError("Tipo inválido: companies.cnpj")
             identity = tuple(row[field] for field in key)
             if version == 3 and table == "certificates" and row["fonte_aso"] != snapshot["fonte_aso"]:
                 raise ValueError("Fonte de ASO divergente")

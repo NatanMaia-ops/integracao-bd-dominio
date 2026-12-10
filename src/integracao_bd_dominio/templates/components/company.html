@@ -1,0 +1,12 @@
+{% macro options(companies, selected) %}{% for item in companies %}
+        <option value="{{ item.id }}" {% if selected == item.id %}selected{% endif %}>{{ company_label(item) }}</option>{% endfor %}{% endmacro %}
+
+{% macro search(busca, matched, total) %}
+    <div class="company-search">
+      <label class="form-label" for="busca">Buscar empresa por nome, CNPJ ou código</label>
+      <input class="form-control" id="busca" name="busca" value="{{ busca }}" maxlength="100" placeholder="ex.: Exemplo, 11.222.333/0001-81 ou 8" autocomplete="off">
+      {% if busca %}<span class="hint" role="status">{{ matched }} de {{ total }} {{ 'empresa' if total == 1 else 'empresas' }} para “{{ busca }}”. Escolha a empresa na lista e aplique.</span>{% endif %}
+    </div>
+{% endmacro %}
+
+{% macro cnpj(value) %}{{ format_cnpj(value) or 'Não informado' }}{% endmacro %}

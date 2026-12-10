@@ -4,6 +4,8 @@ import re
 from dataclasses import dataclass
 from urllib.parse import parse_qsl
 
+from integracao_bd_dominio.company_identity import matches_company
+
 MAX_BODY_BYTES = 131072
 MAX_FORM_FIELDS = 5100
 MAX_SELECTION = 5000
@@ -86,8 +88,5 @@ def parse_permission_form(body, content_type):
 
 
 def matches(item, query):
-    """Código (substring) ou razão social (sem diferenciar maiúsculas); busca vazia casa tudo."""
-    if not query:
-        return True
-    needle = query.casefold()
-    return needle in str(item["id"]) or needle in str(item["name"]).casefold()
+    """Código, razão social ou CNPJ (com ou sem pontuação); busca vazia casa tudo."""
+    return matches_company(item, query)

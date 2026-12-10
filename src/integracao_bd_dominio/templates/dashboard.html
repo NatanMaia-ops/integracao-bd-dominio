@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% from "components/icons.html" import icon %}
+{% from "components/company.html" import options as company_options, search as company_search, cnpj as cnpj_text %}
 {% block title %}Visão geral{% endblock %}
 {% block breadcrumb %}Visão geral{% endblock %}
 {% block content %}
@@ -12,13 +13,12 @@
 
 {% if 'asos' in request.state.allowed_modules %}
 <form method="get" action="/" class="surface dashboard-filter" aria-label="Selecionar empresa para indicadores de ASO">
+  {{ company_search(busca, company_matched, company_total) }}
   <div>
     <label class="form-label" for="dashboard-company">Empresa para indicadores de ASO</label>
     <select class="form-select" id="dashboard-company" name="company">
       <option value="">Selecione uma empresa</option>
-      {% for item in companies %}
-      <option value="{{ item.id }}" {% if company == item.id %}selected{% endif %}>{{ item.name }}</option>
-      {% endfor %}
+      {{ company_options(companies, company) }}
     </select>
   </div>
   <div>
@@ -86,11 +86,13 @@
   </div>
   <div class="table-responsive" tabindex="0" role="region" aria-label="Atualização por empresa, com rolagem horizontal">
     <table class="table report-table">
-      <thead><tr><th>Empresa</th><th>Última atualização válida</th><th>Estado</th></tr></thead>
+      <thead><tr><th>Empresa</th><th>CNPJ</th><th>Domínio</th><th>Última atualização válida</th><th>Estado</th></tr></thead>
       <tbody>
         {% for row in company_status %}
         <tr>
           <td><span class="cell-strong">{{ row.name }}</span></td>
+          <td class="cell-nowrap">{{ cnpj_text(row.cnpj) }}</td>
+          <td class="cell-nowrap">{{ row.id }}</td>
           <td>{{ row.last_valid }}</td>
           <td>{{ row.state }}{% if row.empty %} · sem funcionários no estado válido{% endif %}</td>
         </tr>

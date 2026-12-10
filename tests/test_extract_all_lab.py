@@ -73,7 +73,7 @@ def test_all_lab_uses_double_read_and_complete_snapshot(db, companies, version):
     for table in ("geempre", "foempregados", "fofiliais", "FOAFASTAMENTOS", "FOFERIAS_AQUISITIVOS", "FOEMPREGADOS_ATESTADOS_OCUPACIONAIS"):
         for company in {1, 2, 3} - set(companies):
             db.execute(f"DELETE FROM bethadba.{table} WHERE codi_emp=?", (company,))
-    db.execute("INSERT INTO bethadba.geempre VALUES (9, 'Empresa sem empregados')")
+    db.execute("INSERT INTO bethadba.geempre (codi_emp, nome_emp) VALUES (9, 'Empresa sem empregados')")
     db.commit()
     opened = []
 
@@ -109,7 +109,7 @@ def test_catalog_change_during_round_rejected(db, monkeypatch):
     def altered(connection):
         rows = original(connection)
         if len(rows) == 3:
-            connection.db.execute("INSERT INTO bethadba.geempre VALUES (4, 'Novo')")
+            connection.db.execute("INSERT INTO bethadba.geempre (codi_emp, nome_emp) VALUES (4, 'Novo')")
         return rows
 
     monkeypatch.setattr(extractor, "_discover_companies", altered)

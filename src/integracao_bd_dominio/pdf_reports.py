@@ -19,6 +19,7 @@ from reportlab.platypus import (
 )
 
 from integracao_bd_dominio.aso_types import type_label
+from integracao_bd_dominio.company_identity import format_cnpj
 from integracao_bd_dominio.limits import ReportLimitError, data_limits
 from integracao_bd_dominio.provenance import (
     aso_readiness_text,
@@ -52,6 +53,14 @@ def _font():
 
 def _text(value):
     return escape("Informação ausente" if value is None else str(value), quote=True)
+
+
+def _company_cell(row):
+    """Nome, CNPJ formatado e código Domínio em linhas separadas (CNPJ ausente é dito, não inventado)."""
+    cnpj = format_cnpj(row.get("company_cnpj")) or "não informado"
+    code = row.get("company_id")
+    return (_text(row["company"]) + "<br/>CNPJ " + _text(cnpj)
+            + ("" if code is None else "<br/>Domínio " + _text(code)))
 
 
 def _date(value):
@@ -262,11 +271,12 @@ def render_report(
                         row["status"],
                         row.get("functional_status") or "desconhecida",
                     ]
-                data.append([Paragraph(_text(value), normal) for value in values])
+                data.append([Paragraph(_company_cell(row), normal)]
+                            + [Paragraph(_text(value), normal) for value in values[1:]])
             widths = (
-                [68, 108, 86, 68, 64, 78, 62, 86, 80, 80]
+                [124, 104, 80, 62, 58, 78, 56, 80, 60, 60]
                 if kind == "vacations"
-                else [108, 134, 110, 82, 82, 118, 108]
+                else [148, 128, 104, 78, 78, 112, 94]
             )
             table = Table(data, colWidths=widths, repeatRows=1, hAlign="LEFT")
             table.setStyle(

@@ -10,6 +10,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from integracao_bd_dominio.aso import list_occupational_certificates, list_occupational_certificates_v3
+from integracao_bd_dominio.company_identity import normalize_cnpj
 from integracao_bd_dominio.config import executable_extraction_scope, extraction_scope_from_env, validate_extraction_companies
 from integracao_bd_dominio.employee_status import snapshot_status
 from integracao_bd_dominio.employees import list_employees
@@ -73,15 +74,30 @@ def _employee_status(row, classify_employee, version):
     return status
 
 
-def list_companies(connection, *, codi_emp, max_rows=None):
-    """Consulta uma empresa explicitamente selecionada."""
+def list_companies(connection, *, codi_emp, max_rows=None, include_inscription=False):
+    """Consulta uma empresa explicitamente selecionada.
+
+    `include_inscription` (somente snapshot v3) lê também `cgce_emp`; o valor bruto nunca sai do
+    extrator: só um CNPJ válido é publicado, como `cnpj`.
+    """
     validate_extraction_companies((codi_emp,))
     return execute_query_as_dicts(
         connection,
-        "SELECT codi_emp, nome_emp FROM bethadba.geempre WHERE codi_emp = ?",
+        "SELECT codi_emp, nome_emp, cgce_emp FROM bethadba.geempre WHERE codi_emp = ?"
+        if include_inscription is True
+        else "SELECT codi_emp, nome_emp FROM bethadba.geempre WHERE codi_emp = ?",
         (codi_emp,),
         max_rows=max_rows,
     )
+
+
+def _snapshot_company(row, version):
+    company = {"codi_emp": row["codi_emp"], "nome_emp": row["nome_emp"]}
+    if version == 3:
+        cnpj = normalize_cnpj(row.get("cgce_emp"))
+        if cnpj is not None:
+            company["cnpj"] = cnpj
+    return company
 
 
 def _discover_companies(connection, *, batch_size=128):
@@ -245,7 +261,8 @@ def _extract_snapshot_for_scope(
     if company_rows is None:
         company_rows = []
         for company in scope:
-            rows = list_companies(connection, codi_emp=company, max_rows=limits.companies)
+            rows = list_companies(connection, codi_emp=company, max_rows=limits.companies,
+                                  include_inscription=version == 3)
             if len(rows) != 1 or type(rows[0].get("codi_emp")) is not int or rows[0]["codi_emp"] != company:
                 raise ValueError("Empresa aprovada ausente ou divergente")
             company_rows.extend(rows)
@@ -291,10 +308,7 @@ def _extract_snapshot_for_scope(
         "version": version,
         "generated_at": datetime.now(UTC).isoformat(),
         "companies": sorted(
-            [
-                {"codi_emp": row["codi_emp"], "nome_emp": row["nome_emp"]}
-                for row in company_rows
-            ],
+            [_snapshot_company(row, version) for row in company_rows],
             key=lambda row: (row["codi_emp"],),
         ),
         "employees": sorted(

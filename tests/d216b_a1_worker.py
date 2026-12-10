@@ -61,7 +61,8 @@ def create_synthetic_source_db(
             """
             CREATE TABLE geempre (
                 codi_emp INTEGER PRIMARY KEY,
-                nome_emp TEXT NOT NULL
+                nome_emp TEXT NOT NULL,
+                cgce_emp TEXT
             );
             CREATE TABLE fofiliais (
                 codi_emp INTEGER NOT NULL,

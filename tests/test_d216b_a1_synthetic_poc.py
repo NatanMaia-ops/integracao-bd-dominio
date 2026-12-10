@@ -563,7 +563,7 @@ def test_c2_readonly_adapter_blocks_dml_ddl_and_consistent_rejects_non_snapshot(
         cur = conn.cursor()
         try:
             for forbidden in (
-                "INSERT INTO bethadba.geempre VALUES (500, 'Bloqueado')",
+                "INSERT INTO bethadba.geempre (codi_emp, nome_emp) VALUES (500, 'Bloqueado')",
                 "UPDATE bethadba.geempre SET nome_emp = 'X' WHERE codi_emp = 1",
                 "DELETE FROM bethadba.geempre WHERE codi_emp = 1",
                 "DROP TABLE bethadba.geempre",
@@ -573,7 +573,7 @@ def test_c2_readonly_adapter_blocks_dml_ddl_and_consistent_rejects_non_snapshot(
                     cur.execute(forbidden)
             # Mesmo chamando o cursor SQLite interno diretamente, PRAGMA query_only + authorizer bloqueiam.
             with pytest.raises(sqlite3.DatabaseError):
-                cur._inner.execute("INSERT INTO bethadba.geempre VALUES (501, 'Bloqueado')")
+                cur._inner.execute("INSERT INTO bethadba.geempre (codi_emp, nome_emp) VALUES (501, 'Bloqueado')")
         finally:
             cur.close()
     finally:

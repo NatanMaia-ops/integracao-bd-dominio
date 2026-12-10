@@ -20,8 +20,8 @@
   {{ state_fields() }}
   <div class="perm-toolbar">
     <div class="perm-search">
-      <label class="form-label" for="perm-q">Buscar por código ou razão social</label>
-      <input class="form-control" id="perm-q" name="q" value="{{ query }}" maxlength="100" placeholder="ex.: 42 ou Exemplo">
+      <label class="form-label" for="perm-q">Buscar por nome, CNPJ ou código</label>
+      <input class="form-control" id="perm-q" name="q" value="{{ query }}" maxlength="100" placeholder="ex.: 42, Exemplo ou 11.222.333/0001-81">
     </div>
     <button class="btn btn-primary btn-sm" type="submit" name="step" value="filter">{{ icon('filter', 'app-icon app-icon-sm') }} Buscar</button>
     <button class="btn btn-secondary btn-sm" type="submit" name="step" value="select_filtered">Selecionar os {{ shown|length }} resultados filtrados</button>
@@ -47,7 +47,7 @@
     <ul class="perm-list">
       {% for row in shown %}
       <li><label class="perm-check"><input type="checkbox" name="sel" value="{{ row.id }}"{% if row.id in selected %} checked{% endif %}>
-        <span class="perm-code">{{ row.id }}</span> <span>{{ row.name }}</span></label></li>
+        <span class="perm-code">{{ row.id }}</span> <span>{{ company_short(row) }}</span></label></li>
       {% endfor %}
     </ul>
     {% else %}
@@ -72,13 +72,13 @@
     <div><h3>Concessões ({{ diff.grant|length + diff.grant_modules|length }})</h3>
       <ul class="perm-diff-list">
         {% for m in diff.grant_modules %}<li>Módulo {{ 'Férias' if m == 'vacations' else 'ASOs' }}</li>{% endfor %}
-        {% for row in diff.grant %}<li><span class="perm-code">{{ row.id }}</span> {{ row.name }}</li>{% endfor %}
+        {% for row in diff.grant %}<li><span class="perm-code">{{ row.id }}</span> {{ company_short(row) }}</li>{% endfor %}
         {% if not diff.grant and not diff.grant_modules %}<li class="scope-empty">Nenhuma</li>{% endif %}
       </ul></div>
     <div><h3>Revogações ({{ diff.revoke|length + diff.revoke_modules|length }})</h3>
       <ul class="perm-diff-list">
         {% for m in diff.revoke_modules %}<li>Módulo {{ 'Férias' if m == 'vacations' else 'ASOs' }}</li>{% endfor %}
-        {% for row in diff.revoke %}<li><span class="perm-code">{{ row.id }}</span> {{ row.name }}</li>{% endfor %}
+        {% for row in diff.revoke %}<li><span class="perm-code">{{ row.id }}</span> {{ company_short(row) }}</li>{% endfor %}
         {% if not diff.revoke and not diff.revoke_modules %}<li class="scope-empty">Nenhuma</li>{% endif %}
       </ul></div>
   </div>

@@ -1930,3 +1930,9 @@ button, a, input, select {
   max-height: 320px;
   overflow: auto;
 }
+
+/* UX-03: identificação de empresas */
+.company-search { grid-column: 1 / -1; }
+.dashboard-filter .company-search { flex: 1 1 100%; }
+.dashboard-filter .company-search input { max-width: 420px; }
+.cell-nowrap { white-space: nowrap; }

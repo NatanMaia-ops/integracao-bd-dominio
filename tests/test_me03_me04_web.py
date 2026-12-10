@@ -101,7 +101,7 @@ def test_user_without_scope_receives_no_company_data(make_client):
 def test_company_selection_is_consistent_and_identified_on_dashboard(make_client):
     client = make_client('{"synthetic":[1,2,3]}')
     page = client.get("/?company=3").text
-    assert "Empresa selecionada: <strong>Gama v2</strong>" in page
+    assert "Empresa selecionada: <strong>Gama v2 · Domínio 3</strong>" in page
     assert re.search(r"ASOs vencidos.*?<strong[^>]*>1</strong>", page, re.DOTALL)         # AC-13
     assert "Empresa selecionada:" not in client.get("/").text
     assert "Empresa selecionada:" not in client.get("/?company=9").text                    # fora do escopo
@@ -111,7 +111,7 @@ def test_stale_preserved_company_is_not_presented_as_fresh(make_client):
     client = make_client('{"synthetic":[1,2,3]}')
     page = client.get("/").text
     assert "Atualização por empresa" in page
-    rows = dict(re.findall(r"<td><span class=\"cell-strong\">([^<]+)</span></td>\s*<td>[^<]+</td>\s*<td>([^<]+)</td>", page))
+    rows = dict(re.findall(r"<td><span class=\"cell-strong\">([^<]+)</span></td>\s*<td[^>]*>[^<]*</td>\s*<td[^>]*>[^<]*</td>\s*<td>[^<]+</td>\s*<td>([^<]+)</td>", page))
     assert rows["Alfa v2"].startswith("Atualizado") and rows["Gama v2"].startswith("Atualizado")
     assert rows["Empresa 2"].startswith("Desatualizado")                                  # AC-14
     # indicador por empresa: a preservada não herda a recência das demais
@@ -128,7 +128,7 @@ def test_valid_empty_company_is_distinct_from_stale(make_client, database):
     import_company_snapshot(database, make_snapshot([part(3, employees=0, name="Gama vazia")], at=NOW),
                             authorized_companies=(1, 2, 3), verified_sha256="9" * 64)
     page = make_client('{"synthetic":[1,2,3]}').get("/").text
-    rows = dict(re.findall(r"<td><span class=\"cell-strong\">([^<]+)</span></td>\s*<td>[^<]+</td>\s*<td>([^<]+)</td>", page))
+    rows = dict(re.findall(r"<td><span class=\"cell-strong\">([^<]+)</span></td>\s*<td[^>]*>[^<]*</td>\s*<td[^>]*>[^<]*</td>\s*<td>[^<]+</td>\s*<td>([^<]+)</td>", page))
     assert rows["Gama vazia"] == "Atualizado · sem funcionários no estado válido"
     assert rows["Empresa 2"].startswith("Desatualizado") and "sem funcionários" not in rows["Empresa 2"]
 

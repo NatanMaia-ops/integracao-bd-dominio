@@ -74,7 +74,7 @@ def test_dashboard_lists_131_companies_with_freshness_and_selects_large_codes(ma
     assert page.text.count('<option value="') >= 131                                  # seletor com todas
     for code in (6, *BIG):
         selected = client.get(f"/?company={code}").text
-        assert f"Empresa selecionada: <strong>Empresa Sintetica {code}</strong>" in selected
+        assert f"Empresa selecionada: <strong>Empresa Sintetica {code} · Domínio {code}</strong>" in selected
 
 
 def test_aggregate_pages_and_pdfs_with_all_companies(make_client):

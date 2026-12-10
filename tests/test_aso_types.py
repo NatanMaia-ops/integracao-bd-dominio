@@ -205,8 +205,8 @@ class TableReader(HTMLParser):
             self.cells.append("".join(self.cell).strip())
             self.cell = None
         if tag == "tr":
-            if len(self.cells) == 7:
-                self.rows.append(tuple(self.cells))
+            if len(self.cells) == 9:  # Empresa, CNPJ, Domínio, Funcionário, ... (UX-03)
+                self.rows.append((self.cells[0], *self.cells[3:]))
             self.cells = []
 
 
@@ -367,6 +367,8 @@ def test_html_pdf_complete_rows_multiplicity_and_canonical_links(typed_client, v
         "".join(
             (
                 company
+                + "CNPJ não informado"
+                + f"Domínio {company_id}"
                 + employee
                 + label
                 + exam_date
@@ -375,7 +377,8 @@ def test_html_pdf_complete_rows_multiplicity_and_canonical_links(typed_client, v
                 + functional
             ).split()
         )
-        for company, employee, label, exam_date, expiration, functional, status in cells
+        for (company, employee, label, exam_date, expiration, functional, status), company_id
+        in zip(cells, [row["company_id"] for row in expected], strict=True)
     )
     for block, count in blocks.items():
         assert text.count(block) == count

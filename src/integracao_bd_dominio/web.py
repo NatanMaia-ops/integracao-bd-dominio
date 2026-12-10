@@ -38,6 +38,7 @@ from integracao_bd_dominio.aso_types import (
 )
 from integracao_bd_dominio.demo_data import DemoSource, ReportSource
 from integracao_bd_dominio.company_access import AuthorizedSource, parse_company_access
+from integracao_bd_dominio.company_identity import company_label, company_short, company_sort_key, filter_companies, format_cnpj
 from integracao_bd_dominio.admin_permissions import FormError, clean_query, matches, parse_permission_form, read_body
 from integracao_bd_dominio.identity_store import IdentityStore, StateConflictError
 from integracao_bd_dominio.limits import ReportLimitError, data_limits
@@ -99,7 +100,30 @@ def _static_url(request: Request, path: str):
 
 
 templates.env.globals["static_url"] = _static_url
+templates.env.globals["company_label"] = company_label
+templates.env.globals["company_short"] = company_short
+templates.env.globals["format_cnpj"] = format_cnpj
 logger = logging.getLogger(__name__)
+
+
+def _company_search(request):
+    """Termo de busca de empresas (nome, CNPJ ou código); processado no servidor, sem JavaScript."""
+    values = request.query_params.getlist("busca")
+    if len(values) > 1:
+        raise HTTPException(422, "Parâmetros de filtro conflitantes")
+    try:
+        return clean_query(values[0]) if values else ""
+    except FormError:
+        raise HTTPException(422, "Busca inválida") from None
+
+
+def _company_choices(companies, query, selected=None):
+    """Opções do seletor: só empresas já autorizadas à identidade; a empresa selecionada é mantida."""
+    shown = filter_companies(companies, query)
+    matched = len(shown)
+    if selected is not None and all(item["id"] != selected for item in shown):
+        shown = sorted(shown + [item for item in companies if item["id"] == selected], key=company_sort_key)
+    return shown, matched
 SESSION_COOKIE_NAME = "ibd5_session"
 LOGIN_CSRF_TOKEN_LIMIT = 4
 
@@ -822,15 +846,15 @@ def create_app(source: ReportSource | None = None) -> FastAPI:
                 return HTMLResponse("Acesso não autorizado", status_code=403)
             except (sqlite3.Error, OSError, ValueError, TypeError):
                 return HTMLResponse("Não foi possível consultar usuários", status_code=503)
-            names = {item["id"]: item["name"] for item in companies}
+            items = {item["id"]: item for item in companies}
             matching = {}
             if query:
                 for user, _, assigned in users:
                     matching[user.id] = {cid for cid in assigned
-                                         if matches({"id": cid, "name": names.get(cid, "")}, query)}
+                                         if matches(items.get(cid, {"id": cid, "name": ""}), query)}
                 users = [row for row in users if matching[row[0].id] or query.casefold() in row[0].login]
             return templates.TemplateResponse(request, "admin_users.html", {
-                "users": users, "companies": companies, "query": query, "matching": matching,
+                "users": users, "companies": sorted(companies, key=company_sort_key), "query": query, "matching": matching,
                 "actor_id": actor,
                 "csrf": request.session.get("logout_csrf", ""),
                 "meta": page_meta(request),
@@ -895,13 +919,14 @@ def create_app(source: ReportSource | None = None) -> FastAPI:
         def _permission_page(request, actor, version, user_id):
             """Estado editável do alvo e catálogo do snapshot fixado, ambos restritos ao escopo do ator."""
             state = identity_store.permission_state(actor, user_id, actor_version=version)
-            catalog = {item["id"]: item["name"] for item in request.state.admin_company_source.companies()
+            catalog = {item["id"]: item for item in request.state.admin_company_source.companies()
                        if type(item.get("id")) is int}
-            scope = {cid: name for cid, name in catalog.items() if cid in state.actor_companies}
-            rows = [{"id": cid, "name": name, "orphan": False} for cid, name in scope.items()]
-            rows += [{"id": cid, "name": "não consta no snapshot", "orphan": True}
+            scope = {cid: item["name"] for cid, item in catalog.items() if cid in state.actor_companies}
+            rows = [{"id": cid, "name": name, "cnpj": catalog[cid].get("cnpj"), "orphan": False}
+                    for cid, name in scope.items()]
+            rows += [{"id": cid, "name": "não consta no snapshot", "cnpj": None, "orphan": True}
                      for cid in state.companies if cid not in catalog]
-            rows.sort(key=lambda row: row["id"])
+            rows.sort(key=lambda row: (row["orphan"], *company_sort_key(row)))
             return state, catalog, scope, rows
 
         def _permission_response(request, state, rows, selected, modules, query, token, mode, *,
@@ -1029,7 +1054,9 @@ def create_app(source: ReportSource | None = None) -> FastAPI:
         metrics = {}
         companies = current.companies() if request.state.allowed_modules else []
         selected = company if company in {item['id'] for item in companies} else None
-        selected_name = next((item["name"] for item in companies if item["id"] == selected), None)
+        selected_name = next((company_label(item) for item in companies if item["id"] == selected), None)
+        busca = _company_search(request)
+        choices, matched = _company_choices(companies, busca, selected)
         company_status = _company_status(request, companies) if len(companies) > 1 else []
         if request.state.allowed_modules:
             metrics["companies"] = len(current.companies())
@@ -1041,7 +1068,8 @@ def create_app(source: ReportSource | None = None) -> FastAPI:
         return templates.TemplateResponse(
             request,
             "dashboard.html",
-            {"metrics": metrics, "meta": page_meta(request, selected, classification=selected is not None), "companies": companies, "company": selected,
+            {"metrics": metrics, "meta": page_meta(request, selected, classification=selected is not None), "companies": choices, "company": selected,
+             "company_total": len(companies), "company_matched": matched, "busca": busca,
              "company_name": selected_name, "company_status": company_status, "aso_view": aso_view},
         )
 
@@ -1059,12 +1087,16 @@ def create_app(source: ReportSource | None = None) -> FastAPI:
         ref_date = reference_date or date.today()
         branches = sorted(_branch_ids(current, company))
         rows = select_vacations(current, company=company, branch=branch, status=status, reference_date=ref_date)
+        all_companies = current.companies()
+        busca = _company_search(request)
+        choices, matched = _company_choices(all_companies, busca, company)
         return templates.TemplateResponse(
             request,
             "vacations.html",
             {
                 "rows": rows,
-                "companies": current.companies(),
+                "companies": choices,
+                "company_total": len(all_companies), "company_matched": matched, "busca": busca,
                 "company": company,
                 "branch": branch,
                 "branches": branches,
@@ -1102,6 +1134,9 @@ def create_app(source: ReportSource | None = None) -> FastAPI:
             view=view,
         )
         options = type_options(select_asos(current, company=company, view=aso_view))
+        all_companies = current.companies()
+        busca = _company_search(request)
+        choices, matched = _company_choices(all_companies, busca, company)
         remaining_query = [
             (name, value)
             for name, value in request.query_params.multi_items()
@@ -1112,7 +1147,8 @@ def create_app(source: ReportSource | None = None) -> FastAPI:
             "asos.html",
             {
                 "rows": rows,
-                "companies": current.companies(),
+                "companies": choices,
+                "company_total": len(all_companies), "company_matched": matched, "busca": busca,
                 "types": options,
                 "aso_readiness": aso_readiness_text(request.state.report_metadata),
                 "company": company,
@@ -1140,8 +1176,9 @@ def create_app(source: ReportSource | None = None) -> FastAPI:
                   'reference_date': 'Data-base', 'view': 'Visualização',
                   'type': 'Tipo', 'expiration_from': 'Vencimento de', 'expiration_to': 'Vencimento até'}
         view_labels = {'historico': 'Histórico completo', 'controle': 'Controle atual'}
+        company_labels = {str(item["id"]): company_label(item) for item in current.companies()}
         filters = [
-            f'{labels[key]}: {date.fromisoformat(value).strftime("%d/%m/%Y") if key in {"reference_date", "expiration_from", "expiration_to"} else (view_labels.get(value, value) if key == "view" else value)}'
+            f'{labels[key]}: {date.fromisoformat(value).strftime("%d/%m/%Y") if key in {"reference_date", "expiration_from", "expiration_to"} else (view_labels.get(value, value) if key == "view" else (company_labels.get(value, value) if key == "company" else value))}'
             for key, value in request.query_params.multi_items() if key in labels and value
         ]
         if selected_type_label is not None:

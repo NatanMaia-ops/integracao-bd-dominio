@@ -2,6 +2,7 @@
 
 from datetime import UTC, date, datetime
 
+from integracao_bd_dominio.company_identity import company_sort_key
 from integracao_bd_dominio.report_rules import functional_status
 from integracao_bd_dominio.limits import data_limits
 from integracao_bd_dominio.provenance import Freshness, SnapshotMetadata, SourceKind, resolve_metadata
@@ -46,10 +47,11 @@ class StoredSource:
     def companies(self):
         snapshot = self._snapshot()
         return (
-            [
-                {"id": row["codi_emp"], "name": row["nome_emp"]}
-                for row in snapshot["companies"]
-            ]
+            sorted(
+                ({"id": row["codi_emp"], "name": row["nome_emp"], **({"cnpj": row["cnpj"]} if "cnpj" in row else {})}
+                 for row in snapshot["companies"]),
+                key=company_sort_key,
+            )
             if snapshot
             else []
         )
@@ -73,6 +75,7 @@ class StoredSource:
         if not snapshot:
             return []
         companies = {row["codi_emp"]: row["nome_emp"] for row in snapshot["companies"]}
+        cnpjs = {row["codi_emp"]: row.get("cnpj") for row in snapshot["companies"]}
         employees = {
             (row["codi_emp"], row["i_empregados"]): row for row in snapshot["employees"]
         }
@@ -85,6 +88,7 @@ class StoredSource:
                 ),
                 "company_id": row["codi_emp"],
                 "company": companies[row["codi_emp"]],
+                "company_cnpj": cnpjs[row["codi_emp"]],
                 "branch_id": employees[(row["codi_emp"], row["i_empregados"])].get("i_filiais"),
                 "employee": employees[(row["codi_emp"], row["i_empregados"])]["nome"],
                 "functional_status": functional_status(
@@ -109,6 +113,7 @@ class StoredSource:
         if not snapshot:
             return []
         companies = {row["codi_emp"]: row["nome_emp"] for row in snapshot["companies"]}
+        cnpjs = {row["codi_emp"]: row.get("cnpj") for row in snapshot["companies"]}
         employees = {
             (row["codi_emp"], row["i_empregados"]): row for row in snapshot["employees"]
         }
@@ -122,6 +127,7 @@ class StoredSource:
                 **({"fonte_aso": row["fonte_aso"]} if snapshot["version"] == 3 else {}),
                 "company_id": row["codi_emp"],
                 "company": companies[row["codi_emp"]],
+                "company_cnpj": cnpjs[row["codi_emp"]],
                 "branch_id": employees[(row["codi_emp"], row["i_empregados"])].get("i_filiais"),
                 "employee": employees[(row["codi_emp"], row["i_empregados"])]["nome"],
                 "functional_status": functional_status(
@@ -191,9 +197,10 @@ class StoredSource:
         if not snapshot or not states:
             return []
         names = {row["codi_emp"]: row["nome_emp"] for row in snapshot["companies"]}
+        cnpjs = {row["codi_emp"]: row.get("cnpj") for row in snapshot["companies"]}
         totals = self._employee_counts()[0]
         return [
-            {"id": code, "name": names.get(code, ""), "snapshot_id": states[code]["snapshot_id"],
+            {"id": code, "name": names.get(code, ""), "cnpj": cnpjs.get(code), "snapshot_id": states[code]["snapshot_id"],
              "generated_at": states[code]["generated_at"], "imported_at": states[code]["imported_at"],
              "employees": totals.get(code, 0)}
             for code in companies if code in states

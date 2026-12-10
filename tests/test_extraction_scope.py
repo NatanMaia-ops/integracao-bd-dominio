@@ -18,7 +18,7 @@ def db():
     connection = sqlite3.connect(":memory:")
     connection.execute("ATTACH DATABASE ':memory:' AS bethadba")
     for sql in (
-        "CREATE TABLE bethadba.geempre (codi_emp INTEGER, nome_emp TEXT)",
+        "CREATE TABLE bethadba.geempre (codi_emp INTEGER, nome_emp TEXT, cgce_emp TEXT)",
         "CREATE TABLE bethadba.fofiliais (codi_emp INTEGER, i_filiais INTEGER, nome TEXT)",
         "CREATE TABLE bethadba.foempregados (codi_emp INTEGER, i_filiais INTEGER, i_empregados INTEGER, nome TEXT, matricula TEXT, admissao TEXT)",
         "CREATE TABLE bethadba.FOAFASTAMENTOS (codi_emp INTEGER, i_empregados INTEGER, I_AFASTAMENTOS INTEGER, DATA_REAL TEXT, DATA_FIM TEXT)",
@@ -27,7 +27,7 @@ def db():
     ):
         connection.execute(sql)
     for company in (1, 2, 3):
-        connection.execute("INSERT INTO bethadba.geempre VALUES (?, ?)", (company, f"Empresa {company}"))
+        connection.execute("INSERT INTO bethadba.geempre (codi_emp, nome_emp) VALUES (?, ?)", (company, f"Empresa {company}"))
         connection.execute("INSERT INTO bethadba.fofiliais VALUES (?, 7, 'Filial')", (company,))
         connection.execute("INSERT INTO bethadba.foempregados VALUES (?, 7, 10, 'Pessoa', 'M', '2025-01-01')", (company,))
         connection.execute("INSERT INTO bethadba.FOAFASTAMENTOS VALUES (?, 10, 9, '2025-01-01', NULL)", (company,))
