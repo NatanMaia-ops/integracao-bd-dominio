@@ -29,7 +29,7 @@ def test_v3_produces_selected_source_in_memory(monkeypatch, source):
     assert result['fonte_aso'] == source
     assert result['certificates'][0]['fonte_aso'] == source
     assert result['certificates'][0]['id_aso_origem'] == 5
-    assert result['employees'][0]['situacao_funcional'] == 'desconhecida'
+    assert result['employees'][0]['situacao_funcional'] == 'ferias'  # FUNC-01: código 9 em v3
     assert validate_snapshot(result, allow_v3=True) is result
 
 

@@ -34,6 +34,7 @@ def test_supervised_snapshot_to_application_reports(db, private_destination, tmp
     cases = [(1, 11, 'AtivoTeste', 1, -1), (1, 12, 'AfastadoTeste', 5, 10),
              (1, 13, 'ValidoTeste', 1, 180), (1, 14, 'SemVencimentoTeste', 1, None),
              (1, 15, 'DesligadoTeste', 8, -1), (1, 16, 'IncertoTeste', 999, -1),
+             (1, 17, 'FeriasTeste', 9, -1),  # FUNC-01: código 9 (férias) segue elegível a ASO
              (2, 21, 'OutraEmpresaTeste', 1, -1)]
     for company, person, name, status, expiration in cases:
         db.execute("INSERT INTO bethadba.foempregados VALUES (?,7,?,?,'M','2025-01-01')", (company, person, name))
@@ -72,7 +73,7 @@ def test_supervised_snapshot_to_application_reports(db, private_destination, tmp
     assert {r['nome']: r['situacao_funcional'] for r in data['employees']} == {
         'AtivoTeste': 'ativo', 'AfastadoTeste': 'afastado', 'ValidoTeste': 'ativo',
         'SemVencimentoTeste': 'ativo', 'DesligadoTeste': 'desligado',
-        'IncertoTeste': 'desconhecida', 'OutraEmpresaTeste': 'ativo'}
+        'IncertoTeste': 'desconhecida', 'FeriasTeste': 'ferias', 'OutraEmpresaTeste': 'ativo'}
     target = tmp_path / 'destino.sqlite'
     assert target.parent != folder
     from integracao_bd_dominio import snapshots
@@ -103,8 +104,9 @@ def test_supervised_snapshot_to_application_reports(db, private_destination, tmp
     sign_in(client)
     dashboard = client.get('/?company=1')
     assert dashboard.status_code == 200 and 'Última importação local' in dashboard.text
-    assert re.search(r'Férias próximas do prazo.*?<strong[^>]*>5</strong>', dashboard.text, re.DOTALL)
-    assert re.search(r'ASOs vencidos.*?<strong[^>]*>1</strong>', dashboard.text, re.DOTALL)
+    assert re.search(r'Férias próximas do prazo.*?<strong[^>]*>6</strong>', dashboard.text, re.DOTALL)
+    assert re.search(r'ASOs vencidos.*?<strong[^>]*>2</strong>', dashboard.text, re.DOTALL)
+    assert 'Classificação funcional pendente para 1 ' in dashboard.text  # só IncertoTeste (999)
     assert re.search(r'ASOs próximos do vencimento.*?<strong[^>]*>1</strong>', dashboard.text, re.DOTALL)
     assert re.search(r'ASOs vencidos.*?<strong[^>]*>—</strong>', client.get('/').text, re.DOTALL)
     denied = client.get('/?company=2').text
@@ -121,6 +123,7 @@ def test_supervised_snapshot_to_application_reports(db, private_destination, tmp
     html = client.get('/asos?company=1&status=vencido').text
     pdf = pdf_text(client.get('/asos.pdf?company=1&status=vencido'))
     assert 'AtivoTeste' in html and 'AtivoTeste' in pdf
+    assert 'FeriasTeste' in html and 'FeriasTeste' in pdf  # vínculo em férias incluído
     for name in ('AfastadoTeste', 'ValidoTeste', 'DesligadoTeste', 'IncertoTeste', 'OutraEmpresaTeste'):
         assert name not in html and name not in pdf
     for status, present, absent in [('próximo do vencimento', 'AfastadoTeste', 'AtivoTeste'),
@@ -132,7 +135,7 @@ def test_supervised_snapshot_to_application_reports(db, private_destination, tmp
     params = {'company': 1, 'status': 'próximas do prazo'}
     html = client.get('/vacations', params=params).text
     pdf = pdf_text(client.get('/vacations.pdf', params=params))
-    for name in ('AtivoTeste', 'AfastadoTeste', 'ValidoTeste', 'SemVencimentoTeste', 'IncertoTeste'):
+    for name in ('AtivoTeste', 'AfastadoTeste', 'ValidoTeste', 'SemVencimentoTeste', 'IncertoTeste', 'FeriasTeste'):
         assert name in html and name in pdf
     assert 'DesligadoTeste' not in html and 'DesligadoTeste' not in pdf
     client.close()

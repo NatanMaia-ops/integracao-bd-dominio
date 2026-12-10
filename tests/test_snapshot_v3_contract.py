@@ -31,7 +31,7 @@ def test_v3_accepts_explicit_source_and_empty_list(v3, source):
 
 @pytest.mark.parametrize('mutation', ['source_missing','source_unknown','row_missing','row_other',
                                     'id_missing','id_bool','id_string','duplicate','legacy_field',
-                                    'extra_root','extra_row','ferias','version_unknown'])
+                                    'extra_root','extra_row','version_unknown'])
 def test_v3_rejects_invalid_contract(v3, mutation):
     row=v3['certificates'][0]
     if mutation == 'source_missing': del v3['fonte_aso']
@@ -45,7 +45,6 @@ def test_v3_rejects_invalid_contract(v3, mutation):
     elif mutation == 'legacy_field': row['i_atestado_ocupacional'] = 1
     elif mutation == 'extra_root': v3['invalido'] = True
     elif mutation == 'extra_row': row['invalido'] = True
-    elif mutation == 'ferias': v3['employees'][0]['situacao_funcional'] = 'ferias'
     else: v3['version'] = 4
     with pytest.raises(ValueError): validate_snapshot(v3, allow_v3=True)
 

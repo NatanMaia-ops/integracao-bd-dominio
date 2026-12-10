@@ -170,7 +170,7 @@ def validate_snapshot(snapshot, *, allow_v3=False):
         if (
             row["situacao_funcional"] is not None
             and row["situacao_funcional"] not in (
-                FUNCTIONAL_STATUSES | {"ferias"} if snapshot["version"] == 2 else FUNCTIONAL_STATUSES
+                FUNCTIONAL_STATUSES | {"ferias"} if snapshot["version"] in (2, 3) else FUNCTIONAL_STATUSES
             )
         ):
             raise ValueError("Situação funcional ainda não validada")

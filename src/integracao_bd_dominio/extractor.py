@@ -67,7 +67,7 @@ def _employee_status(row, classify_employee, version):
     if classify_employee is None:
         return "desconhecida"
     status = classify_employee(row)
-    allowed = FUNCTIONAL_STATUSES | {"ferias"} if version == 2 else FUNCTIONAL_STATUSES
+    allowed = FUNCTIONAL_STATUSES | {"ferias"} if version in (2, 3) else FUNCTIONAL_STATUSES
     if type(status) is not str or status not in allowed:
         raise ValueError("Classificação funcional inválida")
     return status
@@ -241,7 +241,7 @@ def _extract_snapshot_for_scope(
     if reference_date is not None:
         if type(reference_date) is not date or classify_employee is not None:
             raise ValueError("Data ou classificador funcional conflitante")
-        classify_employee = lambda row: snapshot_status(row, version=1 if version == 3 else version)
+        classify_employee = lambda row: snapshot_status(row, version=version)
     if company_rows is None:
         company_rows = []
         for company in scope:

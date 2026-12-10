@@ -433,7 +433,7 @@ button, a, input, select {
   color: var(--muted);
 }
 
-.status-dot {
+.topbar-status .status-dot {
   flex: none;
   width: 8px;
   height: 8px;
@@ -441,9 +441,9 @@ button, a, input, select {
   background: var(--muted);
 }
 
-.status-ok .status-dot { background: var(--success); }
-.status-warn .status-dot { background: #D97706; }
-.status-alert .status-dot { background: var(--danger); }
+.topbar-status.status-ok .status-dot { background: var(--success); }
+.topbar-status.status-warn .status-dot { background: #D97706; }
+.topbar-status.status-alert .status-dot { background: var(--danger); }
 .status-warn { border-color: var(--warning-line); }
 .status-alert { border-color: var(--danger-line); }
 

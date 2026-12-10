@@ -29,13 +29,13 @@ def classify_state(row):
 
 
 def snapshot_status(row, *, version=1):
-    """Projeção explícita no JSON v1; férias não ampliam elegibilidade A1."""
-    if type(version) is not int or version not in (1, 2):
+    """Projeção explícita da situação funcional: v1 conservador; v2 e v3 distinguem férias (FUNC-01)."""
+    if type(version) is not int or version not in (1, 2, 3):
         raise ValueError("Versão de snapshot incompatível")
     return {
         EmployeeState.WORKING: "ativo",
         EmployeeState.DEPARTED: "desligado",
         EmployeeState.ABSENT: "afastado",
-        EmployeeState.VACATION: "ferias" if version == 2 else "desconhecida",
+        EmployeeState.VACATION: "ferias" if version in (2, 3) else "desconhecida",
         EmployeeState.UNKNOWN: "desconhecida",
     }[classify_state(row)]
