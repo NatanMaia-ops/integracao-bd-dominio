@@ -285,8 +285,8 @@ try:
         "generated_at": datetime.now(UTC).isoformat(),
         "fonte_aso": "monitoramento_saude",
         "companies": [
-            {"codi_emp": 1, "nome_emp": "Empresa Sintetica Um"},
-            {"codi_emp": 2, "nome_emp": "Empresa Sintetica Dois"},
+            {"codi_emp": 1, "nome_emp": "Empresa Sintetica Um", "cnpj": "11222333000181"},
+            {"codi_emp": 2, "nome_emp": "Empresa Sintetica Dois", "cnpj": "11444777000161"},
         ],
         "employees": [
             {"codi_emp": 1, "i_empregados": 5, "i_filiais": 1, "nome": "Pessoa Sintetica Um", "situacao_funcional": "ativo"},
@@ -324,7 +324,7 @@ finally:
 
 WEB_VALIDATE_SCRIPT = """
 import http.client, os, re
-from urllib.parse import urlencode
+from urllib.parse import quote, urlencode
 
 cookie = ""
 def request(method, path, data=None):
@@ -398,6 +398,30 @@ for kind in ("vacations", "asos"):
     status, html = request("GET", f"/{kind}?company=2")
     assert status == 200 and "Pessoa Sintetica Ferias" not in html.decode(), f"{kind}: vinculo da empresa 1 vazou para a empresa 2"
 print("WEB_UX02_FUNC01_NOTICES_FERIAS=PASS")
+
+# UX-03: identificacao das empresas por nome, CNPJ formatado e codigo Dominio; busca no servidor e isolamento.
+label_1 = "Empresa Sintetica Um \u00b7 11.222.333/0001-81 \u00b7 Dom\u00ednio 1"
+label_2 = "Empresa Sintetica Dois \u00b7 11.444.777/0001-61 \u00b7 Dom\u00ednio 2"
+for path in ("/", "/vacations", "/asos"):
+    status, html = request("GET", path)
+    page = html.decode()
+    assert status == 200 and label_1 in page, f"{path}: rotulo da empresa 1 ausente"
+    assert (label_2 in page) == (2 in allowed), f"{path}: escopo do seletor divergente"
+status, html = request("GET", "/asos?company=1")
+page = html.decode()
+assert "<th>CNPJ</th>" in page and "11.222.333/0001-81" in page, "colunas CNPJ/Dominio ausentes na tabela de ASOs"
+status, html = request("GET", "/?company=1")
+assert "Empresa selecionada: <strong>" + label_1 + "</strong>" in html.decode()
+for path in ("/", "/vacations", "/asos"):
+    for term, company in (("11.222.333/0001-81", 1), ("11222333000181", 1), ("Sintetica Um", 1), ("11.444.777/0001-61", 2), ("Dois", 2)):
+        status, html = request("GET", path + "?busca=" + quote(term))
+        page = html.decode()
+        assert status == 200, f"{path} busca {term}: status {status}"
+        found = set(int(x) for x in re.findall(r'<option value="([0-9]+)"[^>]*>Empresa Sintetica [^<]*Dom\u00ednio', page))
+        assert found == ({company} if company in allowed else set()), f"{path} busca {term}: resultado/escopo divergente {found}"
+status, pdf = request("GET", "/asos.pdf?company=1")
+assert status == 200 and pdf.startswith(b"%PDF-")
+print("WEB_UX03_COMPANY_IDENTITY=PASS")
 
 print("WEB_PERSISTENT_A1_SMOKE=PASS")
 """

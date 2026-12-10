@@ -22,7 +22,8 @@ def published_snapshot():
     return {
         "snapshot_id": str(uuid4()), "version": 3, "generated_at": datetime.now(UTC).isoformat(),
         "fonte_aso": "monitoramento_saude",
-        "companies": [{"codi_emp": 1, "nome_emp": "Empresa Sintetica Um"}, {"codi_emp": 2, "nome_emp": "Empresa Sintetica Dois"}],
+        "companies": [{"codi_emp": 1, "nome_emp": "Empresa Sintetica Um", "cnpj": "11222333000181"},
+                      {"codi_emp": 2, "nome_emp": "Empresa Sintetica Dois", "cnpj": "11444777000161"}],
         "employees": [
             {"codi_emp": 1, "i_empregados": 5, "i_filiais": 1, "nome": "Pessoa Sintetica Um", "situacao_funcional": "ativo"},
             {"codi_emp": 2, "i_empregados": 5, "i_filiais": 1, "nome": "Pessoa Sintetica Dois", "situacao_funcional": "ativo"},
@@ -94,12 +95,14 @@ def run_web_script(monkeypatch, user, companies=None):
 
 
 def test_multicompany_admin_passes_with_its_real_scope(web, monkeypatch):
-    assert "WEB_PERSISTENT_A1_SMOKE=PASS" in run_web_script(monkeypatch, "staging-admin", "1,2,3")
+    output = run_web_script(monkeypatch, "staging-admin", "1,2,3")
+    assert "WEB_PERSISTENT_A1_SMOKE=PASS" in output and "WEB_UX03_COMPANY_IDENTITY=PASS" in output
 
 
 def test_single_company_user_passes_with_default_scope_as_in_the_a1_smoke(web, monkeypatch):
     assert "WEB_PERSISTENT_A1_SMOKE=PASS" in run_web_script(monkeypatch, "admin-one")
-    assert "WEB_PERSISTENT_A1_SMOKE=PASS" in run_web_script(monkeypatch, "admin-one", "1")
+    output = run_web_script(monkeypatch, "admin-one", "1")      # a empresa 2 não aparece nem por busca de CNPJ
+    assert "WEB_PERSISTENT_A1_SMOKE=PASS" in output and "WEB_UX03_COMPANY_IDENTITY=PASS" in output
 
 
 def test_original_assumption_would_fail_for_the_multicompany_admin(web, monkeypatch):
