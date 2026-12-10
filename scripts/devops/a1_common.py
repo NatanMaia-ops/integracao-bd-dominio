@@ -357,13 +357,23 @@ status, body = request("GET", "/?company=1")
 page = body.decode()
 assert status == 200 and "\\u00daltima importa\\u00e7\\u00e3o local" in page and "ASOs vencidos" in page
 
+# Empresas que o usuario da homologacao realmente pode ver (padrao: so a 1, como no smoke A1).
+allowed = {int(x) for x in os.environ.get("IBD_A1_WEB_COMPANIES", "1").split(",") if x}
+assert 1 in allowed, "empresa 1 deve estar autorizada para o usuario da homologacao"
+names = {1: "Pessoa Sintetica Um", 2: "Pessoa Sintetica Dois"}
+has_rows = {("vacations", 1), ("asos", 1), ("asos", 2)}  # linhas efetivamente publicadas
 for kind in ("vacations", "asos"):
-    status, html = request("GET", f"/{kind}?company=1")
-    assert status == 200 and "Pessoa Sintetica Um" in html.decode(), f"{kind} html failed"
-    status, pdf = request("GET", f"/{kind}.pdf?company=1")
-    assert status == 200 and pdf.startswith(b"%PDF-"), f"{kind} pdf failed"
-    status, restricted = request("GET", f"/{kind}?company=2")
-    assert status == 200 and "Pessoa Sintetica Dois" not in restricted.decode(), f"{kind} scope isolation failed"
+    for company, name in names.items():
+        status, html = request("GET", f"/{kind}?company={company}")
+        page = html.decode()
+        assert status == 200, f"{kind} company {company} html status={status}"
+        status, pdf = request("GET", f"/{kind}.pdf?company={company}")
+        if company in allowed:
+            assert status == 200 and pdf.startswith(b"%PDF-"), f"{kind} company {company} pdf failed"
+            if (kind, company) in has_rows:
+                assert name in page, f"{kind} company {company} authorized data missing"
+        else:
+            assert name not in page, f"{kind} scope isolation failed (company {company})"
 
 print("WEB_PERSISTENT_A1_SMOKE=PASS")
 """

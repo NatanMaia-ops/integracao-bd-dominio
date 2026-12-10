@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -88,12 +89,22 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--sender-id", default="staging-synthetic", help="Sender sintético em machine.json")
     parser.add_argument("--key-id", default="staging-key-01", help="Key ID sintético em machine.json")
     parser.add_argument("--admin-user", default="staging-admin", help="Usuário sintético em identity.sqlite3")
+    parser.add_argument(
+        "--admin-companies",
+        default="1,2,3",
+        help="Empresas autorizadas ao --admin-user no staging (devem refletir identity.sqlite3)",
+    )
     parser.add_argument("--machine-hex-env", default="IBD_STAGING_MACHINE_HEX")
     parser.add_argument("--web-pass-env", default="IBD_STAGING_WEB_PASS")
     args = parser.parse_args(argv)
 
     if not args.network.startswith("ibd-staging-"):
         raise RuntimeError("--network deve iniciar com 'ibd-staging-'")
+
+    if not re.fullmatch(r"[0-9]+(,[0-9]+)*", args.admin_companies) or 1 not in {
+        int(item) for item in args.admin_companies.split(",")
+    }:
+        raise RuntimeError("--admin-companies deve ser uma lista de inteiros que inclua a empresa 1")
 
     machine_hex = os.environ.get(args.machine_hex_env, "")
     web_pass = os.environ.get(args.web_pass_env, "")
@@ -195,6 +206,7 @@ def main(argv: list[str] | None = None) -> int:
             "--tmpfs", "/tmp:rw,noexec,nosuid,nodev,size=16m",
             "-e", f"IBD_A1_WEB_USER={args.admin_user}",
             "-e", f"IBD_A1_WEB_PASS={web_pass}",
+            "-e", f"IBD_A1_WEB_COMPANIES={args.admin_companies}",
             image, "python", "-c", WEB_VALIDATE_SCRIPT,
         ],
         label="validate deployed web login, dashboard, scope and PDFs",
