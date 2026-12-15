@@ -22,6 +22,8 @@ src/integracao_bd_dominio/templates/components/*
 !src/integracao_bd_dominio/static/
 src/integracao_bd_dominio/static/*
 !src/integracao_bd_dominio/static/*.css
+!src/integracao_bd_dominio/static/*.ico
+!src/integracao_bd_dominio/static/*.png
 !src/integracao_bd_dominio/static/brand/
 src/integracao_bd_dominio/static/brand/*
 !src/integracao_bd_dominio/static/brand/*.svg
