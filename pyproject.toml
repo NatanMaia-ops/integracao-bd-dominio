@@ -3,6 +3,10 @@ name = "integracao-bd-dominio"
 version = "0.1.0"
 description = "Painel de relatórios do Sistema Domínio"
 readme = "README.md"
+authors = [
+    { name = "Continus Contabilidade" },
+]
+license = { text = "Proprietary - Continus Contabilidade" }
 requires-python = ">=3.12"
 dependencies = [
     "argon2-cffi==25.1.0",
