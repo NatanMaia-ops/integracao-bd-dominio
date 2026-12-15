@@ -18,13 +18,26 @@
 <section class="surface filter-panel" aria-labelledby="aso-filters">
   <div class="section-heading">
     <h2 id="aso-filters">{{ icon('filter') }} Filtros</h2>
-    {% if company is not none or branch is not none or type_filter or status or expiration_from or expiration_to or (aso_view == 'controle') %}
+    {% if scope == 'all' %}
+    <span class="section-meta">Escopo: Todas as empresas autorizadas</span>
+    <a class="btn btn-ghost btn-sm" href="/asos">{{ icon('x', 'app-icon app-icon-sm') }} Consultar por empresa</a>
+    {% else %}
+    <a class="btn btn-outline-primary btn-sm" href="/asos?scope=all">Todas as empresas autorizadas</a>
+    {% endif %}
+    {% if scope == 'all' or company is not none or branch is not none or type_filter or status or expiration_from or expiration_to or (aso_view == 'controle') %}
     <a class="btn btn-ghost btn-sm" href="/asos">{{ icon('x', 'app-icon app-icon-sm') }} Limpar filtros</a>
     {% else %}
-    <span class="section-meta">Selecione uma empresa para consultar os atestados</span>
+    <span class="section-meta">Selecione uma empresa ou todas as autorizadas para consultar os atestados</span>
     {% endif %}
   </div>
   <form method="get" class="filter-grid filter-grid-asos">
+    {% if scope == 'all' %}<input type="hidden" name="scope" value="all">{% endif %}
+    {% if scope == 'all' %}
+    <div>
+      <label class="form-label" for="scope_display">Empresa</label>
+      <input class="form-control" id="scope_display" type="text" value="Todas as empresas autorizadas" readonly aria-readonly="true">
+    </div>
+    {% else %}
     {{ company_search(busca, company_matched, company_total) }}
     <div>
       <label class="form-label" for="company">Empresa</label>
@@ -33,13 +46,14 @@
         {{ company_options(companies, company) }}
       </select>
     </div>
+    {% endif %}
     <div>
       <label class="form-label" for="branch">Filial</label>
       <select class="form-select" id="branch" name="branch">
         {% if branch is not none and branch not in branches %}
         <option value="{{ branch }}" selected>Filial sem correspondência</option>
         {% endif %}
-        <option value="">{% if company is none %}Selecione uma empresa primeiro{% else %}Todas, incluindo não identificadas{% endif %}</option>
+        <option value="">{% if company is none and scope != 'all' %}Selecione uma empresa primeiro{% else %}Todas, incluindo não identificadas{% endif %}</option>
         {% for item in branches %}
         <option value="{{ item }}" {% if branch == item %}selected{% endif %}>{{ item }}</option>
         {% endfor %}
@@ -130,12 +144,15 @@
           <td colspan="9">
             <div class="empty-state">
               <span class="empty-state-icon">{{ icon('heart', 'app-icon app-icon-lg') }}</span>
-              {% if company is none %}
+              {% if company is none and scope != 'all' %}
               <strong>Selecione uma empresa para consultar</strong>
               <span>Escolha uma empresa nos filtros acima para visualizar os ASOs disponíveis.</span>
               {% elif status or branch or type_filter or expiration_from or expiration_to %}
               <strong>Nenhum ASO encontrado</strong>
               <span>Nenhum resultado para os filtros selecionados. Revise os filtros.</span>
+              {% elif scope == 'all' %}
+              <strong>Nenhum ASO encontrado</strong>
+              <span>Não há registros disponíveis para as empresas autorizadas.</span>
               {% else %}
               <strong>Nenhum ASO encontrado</strong>
               <span>Não há registros disponíveis para esta empresa.</span>

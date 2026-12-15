@@ -62,6 +62,7 @@ from integracao_bd_dominio.report_rules import (
     aso_status,
     eligible_for_operational_aso,
     functional_status,
+    normalize_aso_scope,
     normalize_aso_view,
     select_latest_aso_per_type,
     vacation_avos,
@@ -336,6 +337,27 @@ def select_vacations(source, *, company=None, branch=None, status=None, today=No
     ]
 
 
+def _consolidated_aso_sort_key(row, companies_by_id):
+    company_item = companies_by_id.get(
+        row["company_id"],
+        {"id": row["company_id"], "name": row.get("company", "")},
+    )
+    exp = row.get("expiration")
+    has_exp = isinstance(exp, DateValue) and not isinstance(exp, datetime)
+    exam = row.get("exam_date")
+    has_exam = isinstance(exam, DateValue) and not isinstance(exam, datetime)
+    return (
+        company_sort_key(company_item),
+        0 if has_exp else 1,
+        exp if has_exp else DateValue.max,
+        str(row.get("employee", "")).casefold(),
+        str(row.get("employee", "")),
+        str(type_label(row.get("type"))).casefold(),
+        exam if has_exam else DateValue.max,
+        str(row.get("id", "")),
+    )
+
+
 def _aso_selection(
     source,
     *,
@@ -347,28 +369,54 @@ def _aso_selection(
     expiration_from=None,
     expiration_to=None,
     view=None,
+    scope=None,
     today=None,
 ):
     today = today or date.today()
     resolved_view = normalize_aso_view(view)
-    if company is None or company not in {item["id"] for item in source.companies()}:
-        return [], resolve_type_filter([], key=type_key, legacy=type)
-    if branch is not None and (branch.__class__ is not int or branch not in _branch_ids(source, company)):
-        return [], resolve_type_filter([], key=type_key, legacy=type)
-    rows = [
-        {**row, "status": aso_status(row, today)}
-        for row in source.certificates()
-        if row["company_id"] == company
-        and (branch is None or row.get("branch_id") == branch)
-        and eligible_for_operational_aso(row.get("functional_status"))
-    ]
+    resolved_scope = normalize_aso_scope(scope)
+    companies_by_id = {item["id"]: item for item in source.companies()}
+    if resolved_scope == "all":
+        if not companies_by_id:
+            return [], resolve_type_filter([], key=type_key, legacy=type)
+        if branch is not None:
+            if branch.__class__ is not int:
+                return [], resolve_type_filter([], key=type_key, legacy=type)
+            branch_ids_by_company = {cid: _branch_ids(source, cid) for cid in companies_by_id}
+            rows = [
+                {**row, "status": aso_status(row, today)}
+                for row in source.certificates()
+                if row["company_id"] in companies_by_id
+                and row.get("branch_id") == branch
+                and branch in branch_ids_by_company[row["company_id"]]
+                and eligible_for_operational_aso(row.get("functional_status"))
+            ]
+        else:
+            rows = [
+                {**row, "status": aso_status(row, today)}
+                for row in source.certificates()
+                if row["company_id"] in companies_by_id
+                and eligible_for_operational_aso(row.get("functional_status"))
+            ]
+    else:
+        if company is None or company not in companies_by_id:
+            return [], resolve_type_filter([], key=type_key, legacy=type)
+        if branch is not None and (branch.__class__ is not int or branch not in _branch_ids(source, company)):
+            return [], resolve_type_filter([], key=type_key, legacy=type)
+        rows = [
+            {**row, "status": aso_status(row, today)}
+            for row in source.certificates()
+            if row["company_id"] == company
+            and (branch is None or row.get("branch_id") == branch)
+            and eligible_for_operational_aso(row.get("functional_status"))
+        ]
     if resolved_view == "controle":
         rows = select_latest_aso_per_type(rows, type_identity_fn=type_identity)
     selected_type = resolve_type_filter(rows, key=type_key, legacy=type)
-    return [
+    filtered = [
         row
         for row in rows
-        if (company is None or row["company_id"] == company)
+        if (resolved_scope == "all" or company is None or row["company_id"] == company)
         and (selected_type is None or type_identity(row["type"]) == selected_type)
         and (status is None or row["status"] == status)
         and (
@@ -379,7 +427,10 @@ def _aso_selection(
             expiration_to is None
             or (isinstance(row["expiration"], DateValue) and not isinstance(row["expiration"], datetime) and row["expiration"] <= expiration_to)
         )
-    ], selected_type
+    ]
+    if resolved_scope == "all":
+        filtered.sort(key=lambda row: _consolidated_aso_sort_key(row, companies_by_id))
+    return filtered, selected_type
 
 
 def select_asos(
@@ -393,6 +444,7 @@ def select_asos(
     expiration_from=None,
     expiration_to=None,
     view=None,
+    scope=None,
     today=None,
 ):
     return _aso_selection(
@@ -405,6 +457,7 @@ def select_asos(
         expiration_from=expiration_from,
         expiration_to=expiration_to,
         view=view,
+        scope=scope,
         today=today,
     )[0]
 
@@ -421,8 +474,8 @@ def _request_asos(request, source, **filters):
         raise HTTPException(
             422, "Filtro de tipo inválido ou ambíguo; selecione pelo painel"
         ) from None
-    except ValueError:
-        raise HTTPException(422, "Modo de visualização de ASO inválido") from None
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from None
     canonical_key = encode_type_key(identity[1]) if identity is not None else ""
     selected_type_label = type_label(identity[1]) if identity is not None else None
     return rows, canonical_key, selected_type_label
@@ -1118,9 +1171,12 @@ def create_app(source: ReportSource | None = None) -> FastAPI:
         expiration_from: OptionalDateFilter = None,
         expiration_to: OptionalDateFilter = None,
         view: OptionalTextFilter = None,
+        scope: OptionalTextFilter = None,
     ):
         current = report_source(request)
         aso_view = normalize_aso_view(view) if view in (None, "", "historico", "controle") else view
+        aso_scope = normalize_aso_scope(scope) if scope in (None, "", "all") else scope
+        effective_company = None if aso_scope == "all" else company
         rows, canonical_key, _ = _request_asos(
             request,
             current,
@@ -1132,16 +1188,25 @@ def create_app(source: ReportSource | None = None) -> FastAPI:
             expiration_from=expiration_from,
             expiration_to=expiration_to,
             view=view,
+            scope=scope,
         )
-        options = type_options(select_asos(current, company=company, view=aso_view))
+        options = type_options(
+            select_asos(current, company=effective_company, scope=aso_scope, view=aso_view)
+        )
         all_companies = current.companies()
         busca = _company_search(request)
-        choices, matched = _company_choices(all_companies, busca, company)
+        choices, matched = _company_choices(all_companies, busca, effective_company)
+        excluded_params = {"type", "type_key"} | ({"company"} if aso_scope == "all" else set())
         remaining_query = [
             (name, value)
             for name, value in request.query_params.multi_items()
-            if name not in {"type", "type_key"}
+            if name not in excluded_params
         ]
+        branches = (
+            sorted({b for item in all_companies for b in _branch_ids(current, item["id"])})
+            if aso_scope == "all"
+            else sorted(_branch_ids(current, effective_company))
+        )
         return templates.TemplateResponse(
             request,
             "asos.html",
@@ -1151,9 +1216,10 @@ def create_app(source: ReportSource | None = None) -> FastAPI:
                 "company_total": len(all_companies), "company_matched": matched, "busca": busca,
                 "types": options,
                 "aso_readiness": aso_readiness_text(request.state.report_metadata),
-                "company": company,
+                "company": effective_company,
+                "scope": aso_scope,
                 "branch": branch,
-                "branches": sorted(_branch_ids(current, company)),
+                "branches": branches,
                 "type_filter": canonical_key,
                 "unmatched_type": bool(canonical_key)
                 and not any(option["key"] == canonical_key for option in options),
@@ -1166,20 +1232,21 @@ def create_app(source: ReportSource | None = None) -> FastAPI:
                 "expiration_from": expiration_from,
                 "expiration_to": expiration_to,
                 "aso_view": aso_view,
-                "meta": page_meta(request, company, classification=True),
+                "meta": page_meta(request, effective_company, classification=True),
             },
         )
 
-    def pdf_response(request, kind, rows, *, company=None, selected_type_label=None):
+    def pdf_response(request, kind, rows, *, company=None, selected_type_label=None, grouped_by_company=False, scope=""):
         current = report_source(request)
-        labels = {'company': 'Empresa', 'branch': 'Filial', 'status': 'Situação',
+        labels = {'scope': 'Escopo', 'company': 'Empresa', 'branch': 'Filial', 'status': 'Situação',
                   'reference_date': 'Data-base', 'view': 'Visualização',
                   'type': 'Tipo', 'expiration_from': 'Vencimento de', 'expiration_to': 'Vencimento até'}
         view_labels = {'historico': 'Histórico completo', 'controle': 'Controle atual'}
         company_labels = {str(item["id"]): company_label(item) for item in current.companies()}
         filters = [
-            f'{labels[key]}: {date.fromisoformat(value).strftime("%d/%m/%Y") if key in {"reference_date", "expiration_from", "expiration_to"} else (view_labels.get(value, value) if key == "view" else (company_labels.get(value, value) if key == "company" else value))}'
-            for key, value in request.query_params.multi_items() if key in labels and value
+            f'{labels[key]}: {date.fromisoformat(value).strftime("%d/%m/%Y") if key in {"reference_date", "expiration_from", "expiration_to"} else (view_labels.get(value, value) if key == "view" else (company_labels.get(value, value) if key == "company" else ("Todas as empresas autorizadas" if key == "scope" and value == "all" else value)))}'
+            for key, value in request.query_params.multi_items()
+            if key in labels and value and not (scope == "all" and key == "company")
         ]
         if selected_type_label is not None:
             filters.append('Tipo: ' + selected_type_label)
@@ -1193,6 +1260,7 @@ def create_app(source: ReportSource | None = None) -> FastAPI:
                     current, company=company
                 ),
                 filters=filters,
+                grouped_by_company=grouped_by_company,
             )
         except ReportLimitError:
             return Response("Relatório excede o limite de registros", status_code=413)
@@ -1235,7 +1303,10 @@ def create_app(source: ReportSource | None = None) -> FastAPI:
         expiration_from: OptionalDateFilter = None,
         expiration_to: OptionalDateFilter = None,
         view: OptionalTextFilter = None,
+        scope: OptionalTextFilter = None,
     ):
+        aso_scope = normalize_aso_scope(scope) if scope in (None, "", "all") else scope
+        effective_company = None if aso_scope == "all" else company
         rows, _, selected_type_label = _request_asos(
             request,
             report_source(request),
@@ -1247,13 +1318,16 @@ def create_app(source: ReportSource | None = None) -> FastAPI:
             expiration_from=expiration_from,
             expiration_to=expiration_to,
             view=view,
+            scope=scope,
         )
         return pdf_response(
             request,
             "asos",
             rows,
-            company=company,
+            company=effective_company,
             selected_type_label=selected_type_label,
+            grouped_by_company=(aso_scope == "all"),
+            scope=aso_scope,
         )
 
     app.add_middleware(
