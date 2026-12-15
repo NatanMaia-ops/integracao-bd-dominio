@@ -178,3 +178,67 @@ def test_favicon_links_and_license_footer_on_all_pages(monkeypatch):
     dark_page = client.get("/")
     assert 'data-theme="dark"' in dark_page.text
     assert "© 2026 Continus Contabilidade · Sistema licenciado" in dark_page.text
+
+
+def _dockerignore_ignored(rules: list[str], rel_path: str) -> bool:
+    """Evaluate Docker .dockerignore rules sequentially for rel_path and its parents."""
+    import fnmatch
+
+    parts = rel_path.strip("/").split("/")
+    prefixes = ["/".join(parts[:i]) for i in range(1, len(parts) + 1)]
+
+    def _matches(pattern: str, candidate: str) -> bool:
+        clean = pattern.strip("/")
+        if clean == "**":
+            return True
+        if clean.startswith("**/"):
+            suffix = clean[3:]
+            return fnmatch.fnmatch(candidate, suffix) or any(
+                fnmatch.fnmatch("/".join(candidate.split("/")[idx:]), suffix)
+                for idx in range(len(candidate.split("/")))
+            )
+        return fnmatch.fnmatch(candidate, clean)
+
+    for prefix in prefixes:
+        ignored = False
+        for raw in rules:
+            line = raw.strip()
+            if not line or line.startswith("#"):
+                continue
+            negated = line.startswith("!")
+            pattern = line[1:] if negated else line
+            if _matches(pattern, prefix):
+                ignored = not negated
+        if ignored:
+            return True
+    return False
+
+
+def test_dockerignore_and_package_allow_static_icons():
+    import tomllib
+
+    root = Path(__file__).resolve().parents[1]
+    rules = (root / ".dockerignore").read_text(encoding="utf-8").splitlines()
+
+    for included in (
+        "src/integracao_bd_dominio/static/favicon.ico",
+        "src/integracao_bd_dominio/static/favicon-32x32.png",
+        "src/integracao_bd_dominio/static/apple-touch-icon.png",
+        "src/integracao_bd_dominio/static/app.css",
+    ):
+        assert not _dockerignore_ignored(rules, included), f"{included} está bloqueado no .dockerignore"
+
+    for excluded in (
+        "tests/test_brand.py",
+        "docs/projeto/ESTADO-ATUAL.md",
+        "artifacts/anything.json",
+        ".env",
+        "src/integracao_bd_dominio/static/.env",
+        "src/integracao_bd_dominio/static/temp.tmp",
+    ):
+        assert _dockerignore_ignored(rules, excluded), f"{excluded} deveria estar bloqueado no .dockerignore"
+
+    pyproject = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))
+    assert pyproject["build-system"]["build-backend"] == "uv_build"
+    uv_cfg = pyproject.get("tool", {}).get("uv", {}).get("build-backend", {})
+    assert not uv_cfg.get("wheel-exclude") and not uv_cfg.get("source-exclude")
