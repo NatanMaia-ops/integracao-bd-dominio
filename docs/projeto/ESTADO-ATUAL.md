@@ -7,7 +7,7 @@ Administração de usuários: listagem compacta e permissões em lote de empresa
 
 **Limite:** a revogação manual em staging não foi concluída por rate limiting (HTTP 429); a revogação está coberta apenas por testes automatizados.
 
-**Pendências:** confirmar a próxima sincronização automática; validação visual final em produção; aceite do cliente. **Backlog:** AUTH-01 (rate limiting de autenticação com IP compartilhado pelo proxy), ver [DECISOES.md](DECISOES.md); não autoriza implementação.
+**Pendências:** confirmar a próxima sincronização automática; validação visual final em produção; aceite do cliente. **AUTH-01:** (rate limiting de autenticação com IP compartilhado pelo proxy). Correção de infraestrutura implantada em produção em 14/12/2026 e validação técnica concluída; validação funcional independente com duas origens de tráfego real ainda pendente; incremento não encerrado. Registro em [AUTH-01](incrementos/AUTH-01-diagnostico-login-http-429.md).
 
 ## PERF-01 (09/12/2026)
 Otimização de desempenho pós-ME06 implementada e validada localmente na branch `perf/perf-01-pos-me06` (3192 testes passaram, benchmarks sintéticos 131 empresas). Requisitos, resultados, riscos e limites em [PERF-01](incrementos/PERF-01-otimizacao-pos-me06.md). Não publicada: build, imagem e deploy aguardam autorização.

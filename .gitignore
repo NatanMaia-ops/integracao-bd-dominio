@@ -35,6 +35,7 @@ client-key
 *.enc
 *.ovpn
 *.conf
+!/deploy/prod/nginx/*.conf
 *.id
 *.opts
 *.lic
