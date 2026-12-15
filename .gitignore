@@ -58,3 +58,4 @@ known_hosts
 # Arquivos temporários
 *.tmp
 *.swp
+!/deploy/prod/nginx/*.conf
