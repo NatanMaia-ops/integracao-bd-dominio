@@ -50,17 +50,28 @@ class OutputHandoffTests(unittest.TestCase):
             ], capture_output=True, text=True, check=False,
         )
 
+    def output_mode(self, filename):
+        inspected = self.consume(
+            65532,
+            "python3",
+            "-c",
+            "import os,stat,sys; print(oct(stat.S_IMODE(os.stat(sys.argv[1]).st_mode)))",
+            f"/data/output/{filename}",
+        )
+        self.assertEqual(inspected.returncode, 0, inspected.stderr)
+        return inspected.stdout.strip()
+
     def test_same_uid_reads_mode_0600_output_from_separate_container(self):
         worker = self.run_worker()
         self.assertEqual(worker.returncode, 0, worker.stderr)
         files = list(self.output.glob("*.json"))
         self.assertEqual(len(files), 1)
-        self.assertEqual(files[0].stat().st_mode & 0o777, 0o600)
+        self.assertEqual(self.output_mode(files[0].name), "0o600")
         consumer = self.consume(65532, "/bin/cat", f"/data/output/{files[0].name}")
         self.assertEqual(consumer.returncode, 0, consumer.stderr)
         result = json.loads(consumer.stdout)
         self.assertEqual((result["count"], result["sum"]), (4, 100))
-        self.assertEqual(files[0].stat().st_mode & 0o777, 0o600)
+        self.assertEqual(self.output_mode(files[0].name), "0o600")
 
     def test_different_unprivileged_uid_cannot_read_output(self):
         worker = self.run_worker()
@@ -68,7 +79,7 @@ class OutputHandoffTests(unittest.TestCase):
         files = list(self.output.glob("*.json"))
         consumer = self.consume(1000, "/bin/cat", f"/data/output/{files[0].name}")
         self.assertNotEqual(consumer.returncode, 0)
-        self.assertEqual(files[0].stat().st_mode & 0o777, 0o600)
+        self.assertEqual(self.output_mode(files[0].name), "0o600")
 
     def test_same_uid_cannot_modify_or_delete_readonly_mount(self):
         worker = self.run_worker()
@@ -87,7 +98,7 @@ class OutputHandoffTests(unittest.TestCase):
         self.assertEqual(readback.returncode, 0, readback.stderr)
         self.assertEqual(readback.stdout, before.stdout)
         self.assertEqual(list(self.output.glob("*.json")), files)
-        self.assertEqual(files[0].stat().st_mode & 0o777, 0o600)
+        self.assertEqual(self.output_mode(files[0].name), "0o600")
 
 
 if __name__ == "__main__":

@@ -31,7 +31,7 @@ class ConsumerContainerTests(OutputHandoffTests):
         after = self.consume(65532, '/bin/cat', f'/data/output/{output.name}')
         self.assertEqual(after.stdout, before.stdout)
         self.assertEqual(json.loads(after.stdout)['sum'], 100)
-        self.assertEqual(output.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(self.output_mode(output.name), "0o600")
         self.assertEqual(list(self.work.iterdir()), [])
 
     def test_invalid_payload_fails_without_change(self):

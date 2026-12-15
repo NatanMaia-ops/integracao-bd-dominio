@@ -55,6 +55,23 @@ class DockerImageRuntimeTests(unittest.TestCase):
             check=False,
         )
 
+    def output_mode(self, output_path):
+        inspected = subprocess.run(
+            [
+                DOCKER, "run", "--rm", "--network", "none", "--read-only",
+                "--mount", f"type=bind,source={self.output},target=/data/output,readonly",
+                "--entrypoint", "python3", IMAGE,
+                "-c",
+                "import os,stat,sys; print(oct(stat.S_IMODE(os.stat(sys.argv[1]).st_mode)))",
+                f"/data/output/{output_path.name}",
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(inspected.returncode, 0, inspected.stderr)
+        return inspected.stdout.strip()
+
     def test_image_user_and_entrypoint_are_nonroot_and_fixed(self):
         inspected = subprocess.run(
             [DOCKER, "image", "inspect", IMAGE], capture_output=True, text=True, check=True
@@ -76,7 +93,7 @@ class DockerImageRuntimeTests(unittest.TestCase):
         self.assertEqual(readback.returncode, 0, readback.stderr)
         result = json.loads(readback.stdout)
         self.assertEqual((result["count"], result["sum"]), (4, 100))
-        self.assertEqual(outputs[0].stat().st_mode & 0o777, 0o600)
+        self.assertEqual(self.output_mode(outputs[0]), "0o600")
         self.assertEqual(list(self.work.iterdir()), [])
 
     def test_invalid_input_fails_without_partial_output_or_temporary(self):
