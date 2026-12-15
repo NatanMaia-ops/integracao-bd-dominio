@@ -8,6 +8,9 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{% block title %}IBD-5{% endblock %} · Integração BD Domínio</title>
+  <link rel="icon" href="/favicon.ico" sizes="any">
+  <link rel="icon" type="image/png" sizes="32x32" href="{{ static_url(request, 'favicon-32x32.png') }}">
+  <link rel="apple-touch-icon" sizes="180x180" href="{{ static_url(request, 'apple-touch-icon.png') }}">
   <link href="{{ static_url(request, 'app.css') }}" rel="stylesheet">
 </head>
 <body class="{% if request.session.get('authenticated') %}app-body{% else %}login-body{% endif %}" data-theme="{{ current_theme }}">
@@ -124,10 +127,16 @@
           </ul>
         </details>
       </main>
+      <footer class="app-footer">
+        <span>© 2026 Continus Contabilidade · Sistema licenciado</span>
+      </footer>
     </div>
   </div>
 {% else %}
   <main class="login-shell" id="main-content">{% block login_content %}{% endblock %}</main>
+  <footer class="app-footer app-footer-login">
+    <span>© 2026 Continus Contabilidade · Sistema licenciado</span>
+  </footer>
   <div class="login-theme-corner">
     <form method="post" action="/preferences/theme" class="theme-toggle-form">
       <input type="hidden" name="csrf" value="{{ meta.theme_csrf }}">

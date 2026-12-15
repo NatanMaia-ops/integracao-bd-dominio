@@ -78,8 +78,10 @@ from integracao_bd_dominio.stored_data import StoredSource
 
 templates = Jinja2Templates(directory=str(Path(__file__).parent / "templates"))
 STATIC_DIR = Path(__file__).parent / "static"
+FAVICON_BYTES = (STATIC_DIR / "favicon.ico").read_bytes()
 STATIC_CACHE_CONTROL = "public, max-age=31536000, immutable"
 mimetypes.add_type("font/woff2", ".woff2")  # o mimetypes do Python 3.12 não conhece WOFF2
+mimetypes.add_type("image/x-icon", ".ico")
 
 
 def static_hashes() -> dict[str, str]:
@@ -689,7 +691,7 @@ def create_app(source: ReportSource | None = None) -> FastAPI:
         path = request.url.path
         # Recursos estáticos públicos não dependem de sessão nem de snapshot. /health continua
         # exigindo snapshot legível: é o sinal de saúde do contêiner (deploy/*/compose).
-        public_asset = path.startswith("/static/")
+        public_asset = path.startswith("/static/") or path == "/favicon.ico"
         if not public_asset and request.session.get("authenticated"):
             if auth_mode == "individual" and request.session.get("auth_mode") == "individual":
                 user_id = request.session.get("user_id")
@@ -729,7 +731,7 @@ def create_app(source: ReportSource | None = None) -> FastAPI:
             response = HTMLResponse("HTTPS obrigatório", status_code=403)
         elif (
             request.url.path not in {"/login", "/health", "/preferences/theme"}
-            and not request.url.path.startswith("/static/")
+            and not public_asset
             and principal is None
         ):
             response = RedirectResponse("/login", status_code=303)
@@ -774,6 +776,10 @@ def create_app(source: ReportSource | None = None) -> FastAPI:
             "status": "ok",
             "mode": "persistent" if isinstance(source, StoredSource) else "demo",
         }
+
+    @app.get("/favicon.ico", include_in_schema=False)
+    def favicon():
+        return Response(FAVICON_BYTES, media_type="image/x-icon")
 
     @app.get("/login", response_class=HTMLResponse)
     def login_page(request: Request):
