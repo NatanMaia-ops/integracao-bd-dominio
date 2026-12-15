@@ -52,7 +52,7 @@ def run_stages(fake):
 def test_success_checks_attribute_and_closes():
     fake = connection("snapshot", "snapshot", 1, "snapshot")
     assert run_stages(fake) == []
-    fake.set_attr.assert_called_once_with(pyodbc.SQL_ATTR_TXN_ISOLATION, 32)
+    fake.set_attr.assert_called_once_with(1908, 32)
     assert fake.autocommit is False
     assert [
         call.args[0] for call in fake.cursor.return_value.execute.call_args_list
@@ -78,6 +78,7 @@ def test_attribute_failure_is_B_and_closes():
     fake = connection()
     fake.set_attr.side_effect = RuntimeError("PWD=secret")
     assert run_stages(fake) == ["B_ATRIBUTO"]
+    fake.set_attr.assert_called_once_with(1908, 32)
     assert fake.rollback.call_count == 2
     fake.close.assert_called_once()
 

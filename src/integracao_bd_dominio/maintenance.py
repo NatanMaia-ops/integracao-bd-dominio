@@ -347,6 +347,8 @@ def prune_files(
     inbox_directory, database, backup_directory, *, sender_directory=None, policy=None
 ):
     """Remove somente arquivos antigos e nomeados pelo projeto, sob seus locks."""
+    if os.environ.get('IBD_RECEIVER_CUSTODY_DIR'):
+        raise ValueError('Limpeza legada indisponível com custódia separada; preserve as evidências')
     policy = policy or RetentionPolicy.from_env()
     layout = receiver_layout(inbox_directory)
     backups = _backup_directory(backup_directory)

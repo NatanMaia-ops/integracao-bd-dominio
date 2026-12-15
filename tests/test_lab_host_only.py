@@ -29,6 +29,16 @@ def lab(tmp_path, monkeypatch):
     return tmp_path
 
 
+# Aposentadoria formal (R2.3.7): o ensaio Host-Only A→B foi homologado em
+# 20/11/2026 e está congelado (docs/laboratorio-host-only.md). Estes fluxos
+# publicam na raiz do inbox sem manifesto, protocolo substituído pelas
+# tentativas isoladas da R2.3.5. O script congelado não é migrado nem
+# reexecutado; a cobertura atual está em test_attempt_delivery e test_sync.
+frozen_root_protocol = pytest.mark.skip(
+    reason="Laboratório Host-Only congelado: fluxo de publicação na raiz substituído pela R2.3.5"
+)
+
+
 def _send(lab, cycle, **settings):
     options = {"reviewed": True, "windows_acls_reviewed": True, **settings}
     return lab_host_only.send_cycle(lab, cycle, **options)
@@ -40,6 +50,7 @@ def _receive(lab, cycle, snapshot_id, **settings):
     )
 
 
+@frozen_root_protocol
 def test_a_idempotence_and_b_use_real_receiver_and_sqlite(lab):
     inbox = lab / "inbox"
 
@@ -84,6 +95,7 @@ def test_a_idempotence_and_b_use_real_receiver_and_sqlite(lab):
     assert transport.call_count == 2
 
 
+@frozen_root_protocol
 def test_openssh_isolated_fixed_target_and_temp_publication(lab, monkeypatch):
     execute = Mock(return_value=SimpleNamespace(returncode=0))
     monkeypatch.setattr(sync.subprocess, "run", execute)
@@ -100,7 +112,15 @@ def test_openssh_isolated_fixed_target_and_temp_publication(lab, monkeypatch):
     assert put.endswith(f'"{final}.part"')
     assert rename == f'rename "{final}.part" "{final}"'
     assert lab_sender.LAB_DESTINATIONS == {
-        "192.168.253.20": (2222, "ibd-sftp-lab", "/inbox")
+        "192.168.253.20": (2222, "ibd-sftp-lab", "/inbox"),
+        "127.0.0.1": (2222, "ibd-sftp-lab", "/inbox"),
+    }
+
+
+def test_lab_destinations_remain_explicit():
+    assert lab_sender.LAB_DESTINATIONS == {
+        "192.168.253.20": (2222, "ibd-sftp-lab", "/inbox"),
+        "127.0.0.1": (2222, "ibd-sftp-lab", "/inbox"),
     }
 
 
@@ -176,6 +196,7 @@ def test_ambiguous_send_preserves_attempt_and_blocks_later_cycles(lab):
     transport.assert_called_once()
 
 
+@frozen_root_protocol
 def test_receiver_refuses_partial_unexpected_and_altered_payloads(lab):
     inbox = lab / "inbox"
     data = lab_host_only.build_snapshot("A")
@@ -196,6 +217,7 @@ def test_receiver_refuses_partial_unexpected_and_altered_payloads(lab):
     assert not (lab / "db" / "host-only.sqlite3").exists()
 
 
+@frozen_root_protocol
 def test_receiver_rejects_b_before_importing_a(lab):
     a = lab_host_only.build_snapshot("A")
     b = lab_host_only.build_snapshot("B")

@@ -6,6 +6,7 @@ from datetime import UTC, datetime
 from pathlib import Path, PureWindowsPath
 from types import SimpleNamespace
 from unittest.mock import Mock
+from uuid import uuid4
 
 import pytest
 
@@ -14,6 +15,13 @@ from integracao_bd_dominio.incidents import initialize_history
 from integracao_bd_dominio.snapshots import load_snapshot
 from integracao_bd_dominio.stored_data import StoredSource
 from scripts import lab_sender
+
+# Em POSIX, a custódia exige identidade SFTP separada (modo compartilhado, que depende
+# de chown/root); sem ela o receptor recusa a importação por desenho.
+custody_platform = pytest.mark.skipif(
+    os.name != "nt",
+    reason="Custódia POSIX exige modo compartilhado com identidade SFTP separada (root/Docker)",
+)
 
 LAB_HOST = "192.168.253.20"
 
@@ -37,12 +45,49 @@ def lab(tmp_path, monkeypatch):
     return root
 
 
-@pytest.mark.parametrize("host", ["example.invalid", "127.0.0.1", "192.168.253.21"])
+@pytest.mark.parametrize("host", ["example.invalid", "192.168.253.21", "127.0.0.2"])
 def test_destination_rejected_before_opening_transport(lab, host):
     factory = Mock()
     with pytest.raises(ValueError, match="Destino"):
         lab_sender.run_lab(lab, host, "A", transport_factory=factory)
     factory.assert_not_called()
+
+
+def test_sender_cli_requires_explicit_host(monkeypatch):
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["lab_sender.py", "--lab-root", "C:/synthetic/lab", "--cycle", "A"],
+    )
+
+    with pytest.raises(SystemExit) as caught:
+        lab_sender.main()
+
+    assert caught.value.code == 2
+
+
+@pytest.mark.parametrize("option", ["--port", "--user", "--remote-directory"])
+def test_sender_cli_rejects_destination_overrides(monkeypatch, option):
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "lab_sender.py",
+            "--lab-root",
+            "C:/synthetic/lab",
+            "--host",
+            "127.0.0.1",
+            "--cycle",
+            "A",
+            option,
+            "1",
+        ],
+    )
+
+    with pytest.raises(SystemExit) as caught:
+        lab_sender.main()
+
+    assert caught.value.code == 2
 
 
 def test_odbc_environment_rejected_without_leaking_value(lab, monkeypatch, capsys):
@@ -70,6 +115,7 @@ def test_paths_checked_before_transport(lab, monkeypatch):
     factory.assert_not_called()
 
 
+@custody_platform
 def test_two_utc_days_and_single_publication_each_day(lab, monkeypatch):
     now = datetime(2025, 1, 1, 23, 59, tzinfo=UTC)
 
@@ -82,15 +128,23 @@ def test_two_utc_days_and_single_publication_each_day(lab, monkeypatch):
     monkeypatch.setattr(lab_sender, "datetime", Clock)
     inbox = lab / "inbox"
     inbox.mkdir(mode=0o700)
-    initialize_history(inbox)
+    control = lab / "receiver"
+    control.mkdir(mode=0o700)
+    monkeypatch.setenv("IBD_RECEIVER_STATE_DIR", str(control))
+    initialize_history(control)
     database = lab / "panel.sqlite3"
 
     def publish(path, snapshot_id):
-        final = inbox / f"{snapshot_id}.snapshot.json"
-        partial = final.with_suffix(".json.part")
-        partial.write_bytes(path.read_bytes())
-        partial.chmod(0o600)
-        partial.replace(final)
+        # Mesmo protocolo do SFTPTransport: tentativa própria e marcador por último.
+        folder = inbox / ("attempt-" + uuid4().hex)
+        folder.mkdir(mode=0o700)
+        final = folder / f"{snapshot_id}.snapshot.json"
+        final.write_bytes(path.read_bytes())
+        sync._manifest_path(final).write_bytes(sync._manifest_path(path).read_bytes())
+        (folder / "ready.part").write_bytes(sync._manifest_path(path).read_bytes())
+        for entry in folder.iterdir():
+            entry.chmod(0o600)
+        (folder / "ready.part").rename(folder / "ready")
 
     transport = Mock()
     transport.send.side_effect = publish
@@ -106,6 +160,8 @@ def test_two_utc_days_and_single_publication_each_day(lab, monkeypatch):
     assert sync.import_inbox(inbox, database) == 1
     assert StoredSource(database).companies()[0]["name"] == "EMPRESA FICTICIA A"
     assert run("B") is None
+    # A importação foi verificada pelo receptor; registrar reconciliação explícita.
+    sync._status(lab / "out", "sender", "sent", json.loads(first.read_bytes())["snapshot_id"])
     now = datetime(2025, 1, 2, 0, 1, tzinfo=UTC)
     second = run("B")
     assert run("B") is None
@@ -134,7 +190,7 @@ def test_two_utc_days_and_single_publication_each_day(lab, monkeypatch):
 @pytest.mark.parametrize(
     "tamper", ["none", "bytes", "forged_evidence", "missing_evidence"]
 )
-def test_retry_preserves_id_and_content_or_fails_closed(lab, tamper):
+def test_retry_remains_blocked_until_custody_is_validated(lab, tamper):
     attempts = []
 
     def send(path, snapshot_id):
@@ -163,20 +219,9 @@ def test_retry_preserves_id_and_content_or_fails_closed(lab, tamper):
     elif tamper == "missing_evidence":
         evidence.unlink()
 
-    if tamper != "none":
-        with pytest.raises((FileNotFoundError, ValueError)):
-            lab_sender.run_lab(
-                lab,
-                LAB_HOST,
-                "B",
-                transport_factory=factory,
-                emit=events.append,
-                retry_absent=snapshot_id,
-            )
-        assert len(attempts) == 1
-        return
-
-    assert (
+    # Enquanto não há custódia validada, nem confirmação de ausência autoriza
+    # automaticamente uma segunda tentativa pelo fluxo compartilhado.
+    with pytest.raises(RuntimeError):
         lab_sender.run_lab(
             lab,
             LAB_HOST,
@@ -185,15 +230,7 @@ def test_retry_preserves_id_and_content_or_fails_closed(lab, tamper):
             emit=events.append,
             retry_absent=snapshot_id,
         )
-        == path
-    )
-    assert [(identifier, payload) for _, identifier, payload in attempts] == [
-        (snapshot_id, content)
-    ] * 2
-    assert events[1]["retry"] is True
-    assert events[2]["requested_cycle"] == "B"
-    assert events[2]["cycle"] == "A"
-    assert events[2]["snapshot_id"] == snapshot_id
+    assert len(attempts) == 1
 
 
 def test_existing_lock_prevents_send(lab):
@@ -206,7 +243,7 @@ def test_existing_lock_prevents_send(lab):
     assert not list((lab / "evidence").iterdir())
 
 
-def test_interruption_during_send_leaves_attempt_available_for_retry(lab):
+def test_interruption_during_send_leaves_attempt_blocked(lab):
     transport = Mock()
     transport.send.side_effect = [KeyboardInterrupt, None]
     factory = Mock(return_value=transport)
@@ -215,20 +252,30 @@ def test_interruption_during_send_leaves_attempt_available_for_retry(lab):
     snapshot_id = transport.send.call_args.args[1]
     with pytest.raises(lab_sender.ReconciliationRequired):
         lab_sender.run_lab(lab, LAB_HOST, "B", transport_factory=factory)
-    lab_sender.run_lab(
-        lab, LAB_HOST, "B", transport_factory=factory, retry_absent=snapshot_id
-    )
-    assert transport.send.call_count == 2
-    assert all(call.args[1] == snapshot_id for call in transport.send.call_args_list)
+    with pytest.raises(RuntimeError, match="reconciliação"):
+        lab_sender.run_lab(
+            lab, LAB_HOST, "B", transport_factory=factory, retry_absent=snapshot_id
+        )
+    assert transport.send.call_count == 1
 
 
-def test_real_transport_builds_pinned_ssh_command_without_network(lab, monkeypatch):
+@pytest.mark.parametrize(
+    ("host", "destination"),
+    [
+        (LAB_HOST, "192.168.253.20"),
+        ("127.0.0.1", "127.0.0.1"),
+    ],
+)
+def test_real_transport_builds_pinned_ssh_command_without_network(
+    lab, monkeypatch, host, destination
+):
+    monkeypatch.setattr(sync, "_require_sftp_custody", lambda: None)  # subprocesso simulado
     run = Mock(return_value=SimpleNamespace(returncode=0))
     monkeypatch.setattr(sync.subprocess, "run", run)
-    result = lab_sender.run_lab(lab, LAB_HOST, "A")
+    result = lab_sender.run_lab(lab, host, "A")
     args, options = run.call_args
     command = args[0]
-    assert command[-1] == "ibd-sftp-lab@192.168.253.20"
+    assert command[-1] == f"ibd-sftp-lab@{destination}"
     assert command[command.index("-P") + 1] == "2222"
     assert command[command.index("-F") + 1] == "none"
     assert Path(command[command.index("-S") + 1]).parent == lab
@@ -236,10 +283,13 @@ def test_real_transport_builds_pinned_ssh_command_without_network(lab, monkeypat
     assert "IdentityAgent=none" in command
     assert "StrictHostKeyChecking=yes" in command
     assert any(option.startswith("UserKnownHostsFile=") for option in command)
-    remote = f"/inbox/{result.name}"
-    put, rename = options["input"].splitlines()
-    assert put.startswith("put ") and put.endswith(f'"{remote}.part"')
-    assert rename == f'rename "{remote}.part" "{remote}"'
+    batch = options["input"].splitlines()
+    attempt = batch[0][len('mkdir "'):-1]
+    assert batch[0].startswith('mkdir "/inbox/attempt-')
+    assert batch[1].endswith(f'"{attempt}/{result.name}"')
+    assert batch[3].endswith(f'"{attempt}/{result.name}.manifest.json"')
+    assert batch[-1] == f'rename "{attempt}/ready.part" "{attempt}/ready"'
+    assert not any(line.split()[0] in {"ln", "rm", "rmdir"} for line in batch)
     assert options["timeout"] == 300
     assert options["cwd"] == lab
     assert options["env"]["PATH"] == str(lab)
@@ -597,7 +647,8 @@ def test_post_rename_failure_reconciles_without_sending_twice(
         original_status = sync._status
 
         def fail_recording_success(directory, name, result, snapshot_id=None):
-            if result == "sent":
+            # O sender registra a publicação como não confirmada, não como entregue.
+            if result == "published_unconfirmed":
                 raise RuntimeError("Falha sintética após publicação")
             original_status(directory, name, result, snapshot_id)
 
@@ -641,7 +692,7 @@ def test_laboratory_orphan_lock_is_preserved(lab, monkeypatch):
     assert lock.read_text(encoding="utf-8") == "synthetic stale lock"
 
 
-def test_pending_is_checked_before_first_read(lab, monkeypatch):
+def test_pending_is_blocked_before_first_read(lab, monkeypatch):
     send = Mock(side_effect=RuntimeError("interrompido"))
     factory = Mock(return_value=SimpleNamespace(send=send))
     with pytest.raises(RuntimeError, match="interrompido"):
@@ -662,7 +713,7 @@ def test_pending_is_checked_before_first_read(lab, monkeypatch):
 
     monkeypatch.setattr(lab_sender, "_check_entry", reject_redirected)
     monkeypatch.setattr(Path, "open", open_after_check)
-    with pytest.raises(ValueError, match="redirecionado"):
+    with pytest.raises(RuntimeError, match="reconciliação"):
         lab_sender.run_lab(
             lab, LAB_HOST, "A", transport_factory=factory, retry_absent=snapshot_id
         )
@@ -670,6 +721,7 @@ def test_pending_is_checked_before_first_read(lab, monkeypatch):
 
 
 def test_operational_transport_keeps_default_argv_and_process_options(lab, monkeypatch):
+    monkeypatch.setattr(sync, "_require_sftp_custody", lambda: None)  # subprocesso simulado
     execute = Mock(return_value=SimpleNamespace(returncode=0))
     monkeypatch.setattr(sync.subprocess, "run", execute)
     transport = sync.SFTPTransport(
@@ -682,7 +734,9 @@ def test_operational_transport_keeps_default_argv_and_process_options(lab, monke
     )
     snapshot_id = "00000000-0000-4000-8000-000000000000"
     path = lab / "out" / f"{snapshot_id}.snapshot.json"
-    path.write_bytes(b"fixture")
+    data = lab_sender._synthetic_snapshot("A", now=datetime.now(UTC), snapshot_id=snapshot_id)
+    path.write_text(json.dumps(data), encoding="utf-8")
+    sync._local_pair(path, snapshot_id, create=True)
     transport.send(path, snapshot_id)
     assert execute.call_args.args[0] == [
         "sftp",
@@ -702,10 +756,12 @@ def test_operational_transport_keeps_default_argv_and_process_options(lab, monke
         f"UserKnownHostsFile={transport.known_hosts}",
         "operador@example.invalid",
     ]
-    assert execute.call_args.kwargs == {
-        "input": f'put "{path}" "/inbox/{path.name}.part"\nrename "/inbox/{path.name}.part" "/inbox/{path.name}"\n',
-        "text": True,
-        "capture_output": True,
-        "check": False,
-        "timeout": 300,
-    }
+    options = execute.call_args.kwargs
+    assert options["text"] is True and options["capture_output"] is True
+    assert options["check"] is False and options["timeout"] == 300
+    lines = options["input"].splitlines()
+    attempt = lines[0][len('mkdir "'):-1]
+    assert attempt.startswith("/inbox/attempt-")
+    assert lines[1].endswith(f'"{attempt}/{path.name}"')
+    assert lines[3].endswith(f'"{attempt}/{path.name}.manifest.json"')
+    assert lines[7] == f'rename "{attempt}/ready.part" "{attempt}/ready"'

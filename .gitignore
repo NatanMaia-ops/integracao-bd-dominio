@@ -19,11 +19,23 @@ venv/
 # Configurações locais e credenciais
 .env
 .env.*
+*.env
 !.env.example
+!/deploy/i25/.env.example
+session_secret
+session-secret
+client-key
 *.pem
 *.key
+*.crt
+*.cer
 *.p12
 *.pfx
+*.dpapi
+*.enc
+*.ovpn
+*.conf
+!/deploy/prod/nginx/*.conf
 *.id
 *.opts
 *.lic
@@ -31,8 +43,9 @@ id_rsa
 id_ecdsa
 id_ed25519
 known_hosts
+/sadiags.xml
 
-# Bancos de dados e backups
+# Bancos de dados, dados reais e backups
 *.db
 *.db-journal
 *.db-wal
@@ -49,13 +62,35 @@ known_hosts
 *.backup
 *.log
 *.dmp
+*.csv
+*.xlsx
+*.zip
+*.7z
 *.status.json
 *.attempt.json
 *.sent.json
 *.invalid
 *.part
 
+# Artefatos locais, wheelhouses, pacotes de transferencia e residuos operacionais
+/artifacts/
+/wheelhouse-*/
+*.tar
+*.whl
+/i263-*.zip
+/i263-r1-1-preparacao-r04/
+/I263-*.sha256
+/I263-*.txt
+/I263-*-README.md
+/LEIA-ME-I263-*.md
+/ibd-codex-skills-mvp/
+/pytest-*-local/
+/pytest-f01-*/
+/IBD-write-probe-*/
+/wq
+
 # Arquivos temporários
 *.tmp
 *.swp
-!/deploy/prod/nginx/*.conf
+junit-*.xml
+

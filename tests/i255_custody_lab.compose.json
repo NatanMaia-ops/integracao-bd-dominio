@@ -1,0 +1,22 @@
+{
+  "services": {
+    "lab": {
+      "image": "ibd-i255-candidate:local",
+      "user": "0:0",
+      "network_mode": "none",
+      "read_only": true,
+      "security_opt": ["no-new-privileges:true"],
+      "pids_limit": 64,
+      "mem_limit": "256m",
+      "tmpfs": ["/work:rw,nosuid,nodev,size=32m"],
+      "volumes": ["receiver:/work/receiver", "inbox:/work/receiver/inbox", "custody:/work/custody", "panel:/work/panel", "../src:/labcode/src:ro", "./i255_custody_posix_lab.py:/lab.py:ro"],
+      "entrypoint": ["python", "/lab.py"]
+    }
+  },
+  "volumes": {
+    "receiver": {"external": true, "name": "ibd-i255-custody-control-dca2"},
+    "inbox": {"external": true, "name": "ibd-i255-custody-inbox-dca2"},
+    "custody": {"external": true, "name": "ibd-i255-custody-private-dca2"},
+    "panel": {"external": true, "name": "ibd-i255-custody-panel-dca2"}
+  }
+}

@@ -7,7 +7,7 @@ from unittest.mock import MagicMock
 import pyodbc
 import pytest
 
-from integracao_bd_dominio import database, odbc_policy, sender
+from integracao_bd_dominio import config, database, odbc_policy, sender
 from integracao_bd_dominio.config import DatabaseConfig, RemoteDatabaseConfig
 from integracao_bd_dominio.odbc_policy import RemotePolicy
 
@@ -72,7 +72,7 @@ def test_prepared_parameters_require_tls_and_explicit_timeouts(remote, policy):
         f";ENC=TLS(TRUSTED_CERTIFICATE={policy.trust_anchor};"
         "CERTIFICATE_NAME=sql.lab.example;MIN_TLS_VERSION=1.2)"
     )
-    assert kwargs == {"autocommit": False, "timeout": 12}
+    assert kwargs == {"timeout": 12}
 
 
 @pytest.mark.parametrize(
@@ -194,6 +194,15 @@ def test_sender_with_complete_policy_cannot_reach_native_odbc_or_pipeline(
         known_hosts=Path("unused"),
         remote_directory="/synthetic",
     )
+    # Sem escopo administrativo, o sender recusa antes de qualquer conexão.
+    with pytest.raises(ValueError, match="Escopo de empresas"):
+        sender.run_sender(settings)
+    connector.assert_not_called()
+    pipeline.assert_not_called()
+    monkeypatch.setenv("IBD_EXTRACTION_COMPANIES", "[1]")
+    settings = replace(
+        settings, approved_companies=config.extraction_companies_from_env()
+    )
     with pytest.raises(RuntimeError, match="homologação conectada pendente"):
         sender.run_sender(settings)
     connector.assert_not_called()
@@ -203,6 +212,7 @@ def test_sender_with_complete_policy_cannot_reach_native_odbc_or_pipeline(
 @pytest.fixture
 def session(policy):
     connection = MagicMock()
+    connection.autocommit = False
     connection.cursor.return_value.fetchone.return_value = (
         policy.server,
         policy.database,

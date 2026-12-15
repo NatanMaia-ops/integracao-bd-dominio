@@ -70,13 +70,28 @@ def _crash(code, *args):
     assert result.returncode == 79, result.stderr.decode(errors="replace")
 
 
-def _inbox(tmp_path):
+def _inbox(tmp_path, *, mtime=None):
+    """Inbox com intenção de quarentena gravada por receptor anterior à R2.3.4.
+
+    O receptor atual não cria intenções para a raiz; recupera as já gravadas.
+    """
     inbox = tmp_path / "inbox"
     inbox.mkdir(mode=0o700)
     incidents.initialize_history(inbox)
     source = inbox / f"{uuid4()}.snapshot.json"
     source.write_bytes(b"synthetic invalid")
     source.chmod(0o600)
+    if mtime is not None:
+        os.utime(source, (mtime, mtime))
+    info = incidents._entry(source)
+    incidents.record_incident(
+        inbox,
+        event_type="rejected",
+        file_name=source.name,
+        reason_code="invalid_snapshot",
+        entry_identity=sync._entry_identity(source, info),
+        rename_identity=sync._rename_identity(info),
+    )
     return inbox, source, tmp_path / "panel.sqlite3"
 
 
@@ -215,8 +230,7 @@ def test_real_commit_failure_leaves_intent_for_retry(tmp_path, monkeypatch):
 
 
 def test_operator_preserves_evidence_before_releasing_redelivery(tmp_path):
-    inbox, source, db = _inbox(tmp_path)
-    os.utime(source, (1, 1))
+    inbox, source, db = _inbox(tmp_path, mtime=1)
     _crash(_CRASH_READER, "after_move", inbox, db)
     [pending] = incidents.pending_quarantines(inbox)
     quarantined = inbox / ".quarantine" / pending["destination"]
@@ -248,8 +262,11 @@ def test_operator_preserves_evidence_before_releasing_redelivery(tmp_path):
     assert sync.import_inbox(inbox, db) == 0
     assert incidents.pending_quarantines(inbox) == []
     assert incidents.list_pending_incidents(inbox)[0]["resolution_status"] == "pending"
+    # Desde a R2.3.4 a reentrega exige tentativa isolada e custódia (modo
+    # compartilhado em POSIX); um arquivo na raiz não é importado nem movido.
     source.write_text(payload)
     source.chmod(0o600)
-    assert sync.import_inbox(inbox, db) == 1
-    assert load_snapshot(db)["snapshot_id"] == json.loads(payload)["snapshot_id"]
+    assert sync.import_inbox(inbox, db) == 0
+    assert load_snapshot(db) is None
+    assert source.read_text() == payload
     assert (evidence / source.name).read_text() == payload

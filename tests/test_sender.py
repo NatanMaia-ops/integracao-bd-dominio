@@ -49,6 +49,7 @@ def settings(tmp_path):
         key_file=Path("unused"),
         known_hosts=Path("unused"),
         remote_directory="/private/inbox",
+        approved_companies=(1,),
     )
 
 
@@ -65,10 +66,16 @@ def simulate_database(monkeypatch):
     monkeypatch.setattr(sender, "open_remote_connection", open_simulated)
 
 
-def test_daily_cli_extracts_once_and_closes_read_session(tmp_path, simulate_database):
+def _fake_connection(*, autocommit: bool = False):
     connection = MagicMock()
+    connection.autocommit = autocommit
     connection.cursor.return_value.fetchone.return_value = ("snapshot",)
-    connector = MagicMock(return_value=connection)
+    return connection
+
+
+def test_daily_cli_extracts_once_and_closes_read_session(tmp_path, simulate_database):
+    conn1, conn2 = _fake_connection(), _fake_connection()
+    connector = MagicMock(side_effect=[conn1, conn2])
     transport = MagicMock()
     data = snapshot()
     extractor = MagicMock(return_value=data)
@@ -79,13 +86,14 @@ def test_daily_cli_extracts_once_and_closes_read_session(tmp_path, simulate_data
         extract_fn=extractor,
     )
     assert result.name == f"{data['snapshot_id']}.snapshot.json"
-    assert connection.cursor.return_value.execute.call_count == 3
-    connection.cursor.return_value.execute.assert_any_call(
-        "SELECT CONNECTION_PROPERTY('isolation_level')"
-    )
-    assert connection.cursor.return_value.close.call_count == 3
-    connection.rollback.assert_called_once()
-    connection.close.assert_called_once()
+    for conn in (conn1, conn2):
+        assert conn.cursor.return_value.execute.call_count == 1
+        conn.cursor.return_value.execute.assert_any_call(
+            "SELECT CONNECTION_PROPERTY('isolation_level')"
+        )
+        assert conn.cursor.return_value.close.call_count == 1
+        conn.rollback.assert_called_once()
+        conn.close.assert_called_once()
     transport.send.assert_called_once_with(result, data["snapshot_id"])
     assert (
         sender.run_sender(
@@ -96,16 +104,14 @@ def test_daily_cli_extracts_once_and_closes_read_session(tmp_path, simulate_data
         )
         is None
     )
-    connector.assert_called_once()
+    assert connector.call_count == 2
     assert "Pessoa Sintética" not in (tmp_path / "sender.status.json").read_text()
 
 
-def test_failed_transfer_resends_same_file_without_new_query(
+def test_failed_transfer_requires_reconciliation_without_new_query(
     tmp_path, simulate_database
 ):
-    connection = MagicMock()
-    connection.cursor.return_value.fetchone.return_value = ("snapshot",)
-    connector = MagicMock(return_value=connection)
+    connector = MagicMock(side_effect=[_fake_connection(), _fake_connection()])
     transport = MagicMock()
     transport.send.side_effect = RuntimeError("transporte indisponível")
     data = snapshot()
@@ -121,11 +127,10 @@ def test_failed_transfer_resends_same_file_without_new_query(
         == data["snapshot_id"]
     )
     transport.send.side_effect = None
-    result = sender.run_sender(
-        settings(tmp_path), connect_fn=connector, transport=transport
-    )
-    assert result.name == f"{data['snapshot_id']}.snapshot.json"
-    connector.assert_called_once()
+    with pytest.raises(RuntimeError, match="reconciliação"):
+        sender.run_sender(settings(tmp_path), connect_fn=connector, transport=transport)
+    assert connector.call_count == 2
+    assert transport.send.call_count == 1
     assert len(list(tmp_path.glob("*.snapshot.json"))) == 1
 
 
@@ -140,13 +145,12 @@ def test_connection_failure_and_isolation_failure_close_resources(
     assert (
         json.loads((tmp_path / "sender.status.json").read_text())["status"] == "failed"
     )
-    connection = MagicMock()
-    connection.set_attr.side_effect = RuntimeError("snapshot unavailable")
+    connection = _fake_connection()
+    connection.cursor.side_effect = RuntimeError("isolation unavailable")
     with pytest.raises(RuntimeError):
         sender.run_sender(
             settings(tmp_path), connect_fn=lambda _: connection, transport=MagicMock()
         )
-    connection.cursor.assert_not_called()
     connection.rollback.assert_called_once()
     connection.close.assert_called_once()
 
@@ -166,6 +170,7 @@ def test_sender_lock_blocks_concurrent_run(tmp_path, simulate_database):
 @pytest.fixture
 def approved_environment(tmp_path, monkeypatch):
     values = {
+        "IBD_EXTRACTION_COMPANIES": "[1]",
         "IBD_DB_READ_ONLY_VERIFIED": "yes",
         "IBD_DB_SNAPSHOT_ISOLATION_VERIFIED": "yes",
         "IBD_DB_SERVER": "lab",

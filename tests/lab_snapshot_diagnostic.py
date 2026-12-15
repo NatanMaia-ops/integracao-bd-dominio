@@ -2,7 +2,6 @@
 
 import os
 
-import pyodbc
 import pytest
 from lab_integration import (
     confirm_lab_identity,
@@ -12,6 +11,9 @@ from lab_integration import (
 
 from integracao_bd_dominio.config import DatabaseConfig
 from integracao_bd_dominio.database import connect
+
+SA_SQL_ATTR_TXN_ISOLATION = 1908
+SA_SQL_TXN_SNAPSHOT = 0x00000020
 
 ISOLATION_SQL = "SELECT CONNECTION_PROPERTY('isolation_level')"
 AVAILABILITY_SQL = "SELECT DB_PROPERTY('SnapshotIsolationState')"
@@ -129,7 +131,7 @@ def snapshot_stages(config, *, connect_fn=None, report_state=None):
         rollback_snapshot = True
         try:
             connection.autocommit = False
-            connection.set_attr(pyodbc.SQL_ATTR_TXN_ISOLATION, 32)
+            connection.set_attr(SA_SQL_ATTR_TXN_ISOLATION, SA_SQL_TXN_SNAPSHOT)
             stage = "C_PROPRIEDADE_INICIAL"
             first = _scalar(connection, ISOLATION_SQL)
             if not _snapshot(first):

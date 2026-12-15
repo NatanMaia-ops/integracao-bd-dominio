@@ -1,3 +1,6 @@
+import json
+import os
+from pathlib import Path
 from uuid import uuid4
 
 import pytest
@@ -586,23 +589,55 @@ def test_database_replacement_detected_before_initialization(tmp_path, monkeypat
     connection.close.assert_called_once()
 
 
-@pytest.mark.parametrize("boundary", ["before_move", "after_move", "intention"])
+def _receiver(tmp_path, monkeypatch):
+    """Inbox e controle separados, como exige a custódia por tentativa."""
+    inbox, control = tmp_path / "inbox", tmp_path / "control"
+    inbox.mkdir(mode=0o700)
+    control.mkdir(mode=0o700)
+    monkeypatch.setenv("IBD_RECEIVER_STATE_DIR", str(control))
+    initialize_history(control)
+    return inbox, control
+
+
+def _legacy_rejection(inbox, control, *, mtime=None):
+    """Intenção de quarentena gravada por receptor anterior ao protocolo de tentativas.
+
+    Desde a R2.3.4 a raiz do inbox não gera novas intenções; as já gravadas
+    continuam sendo recuperadas por ``_recover_quarantines`` a cada ciclo.
+    """
+    from integracao_bd_dominio import incidents, sync
+
+    source = inbox / f"{uuid4()}.snapshot.json"
+    source.write_bytes(b"synthetic invalid")
+    source.chmod(0o600)
+    if mtime is not None:
+        os.utime(source, (mtime, mtime))
+    info = incidents._entry(source)
+    incidents.record_incident(
+        control,
+        event_type="rejected",
+        file_name=source.name,
+        reason_code="invalid_snapshot",
+        entry_identity=sync._entry_identity(source, info),
+        rename_identity=sync._rename_identity(info),
+    )
+    return source
+
+
+# A fronteira "intention" (falha ao gravar a intenção a partir da raiz) foi
+# aposentada: o receptor atual não cria intenções para entradas na raiz.
+@pytest.mark.parametrize("boundary", ["before_move", "after_move"])
 def test_receiver_recovers_after_history_failure(tmp_path, monkeypatch, boundary):
     import sqlite3
 
     from integracao_bd_dominio import incidents, sync
 
-    inbox = tmp_path / "inbox"
-    inbox.mkdir(mode=0o700)
-    initialize_history(inbox)
-    source = inbox / f"{uuid4()}.snapshot.json"
-    source.write_bytes(b"synthetic invalid")
-    source.chmod(0o600)
+    inbox, control = _receiver(tmp_path, monkeypatch)
+    source = _legacy_rejection(inbox, control)
     db = tmp_path / "panel.sqlite3"
     owner, method = {
         "before_move": (sync, "_quarantine"),
         "after_move": (incidents, "confirm_quarantine"),
-        "intention": (incidents, "record_incident"),
     }[boundary]
 
     def fail(*args, **kwargs):
@@ -614,16 +649,15 @@ def test_receiver_recovers_after_history_failure(tmp_path, monkeypatch, boundary
             sync.import_inbox(inbox, db)
     assert source.exists() == (boundary != "after_move")
     assert not db.exists()
-    prior = incidents.pending_quarantines(inbox)
-    assert len(prior) == (boundary != "intention")
+    prior = incidents.pending_quarantines(control)
+    assert len(prior) == 1
     assert sync.import_inbox(inbox, db) == 0
     assert sync.import_inbox(inbox, db) == 0
-    [row] = list_pending_incidents(inbox)
+    [row] = list_pending_incidents(control)
     assert row["quarantine_status"] == "confirmed"
     assert row["resolution_status"] == "pending"
-    if prior:
-        assert row["event_id"] == prior[0]["event_id"]
-    assert (inbox / ".quarantine" / row["destination"]).is_file()
+    assert row["event_id"] == prior[0]["event_id"]
+    assert (control / ".quarantine" / row["destination"]).is_file()
     assert not source.exists()
 
 
@@ -636,12 +670,8 @@ def test_receiver_keeps_ambiguous_intention_pending(tmp_path, monkeypatch, scena
 
     from integracao_bd_dominio import incidents, maintenance, sync
 
-    inbox = tmp_path / "inbox"
-    inbox.mkdir(mode=0o700)
-    initialize_history(inbox)
-    source = inbox / f"{uuid4()}.snapshot.json"
-    source.write_bytes(b"synthetic invalid")
-    source.chmod(0o600)
+    inbox, control = _receiver(tmp_path, monkeypatch)
+    source = _legacy_rejection(inbox, control)
     db = tmp_path / "panel.sqlite3"
     real_replace = os.replace
 
@@ -664,11 +694,11 @@ def test_receiver_keeps_ambiguous_intention_pending(tmp_path, monkeypatch, scena
         patch.setattr(sync.os, "replace", interrupt)
         assert sync.import_inbox(inbox, db) == 0
     assert sync.import_inbox(inbox, db) == 0
-    [row] = incidents.pending_quarantines(inbox)
+    [row] = incidents.pending_quarantines(control)
     assert row["quarantine_status"] == "pending"
     assert not db.exists()
     if scenario == "both":
-        target = inbox / ".quarantine" / row["destination"]
+        target = control / ".quarantine" / row["destination"]
         backups = tmp_path / "backups"
         backups.mkdir(mode=0o700)
         older = (datetime.now(UTC) - timedelta(days=60)).timestamp()
@@ -683,26 +713,33 @@ def test_receiver_keeps_ambiguous_intention_pending(tmp_path, monkeypatch, scena
         assert source.exists() and target.exists()
 
 
+@pytest.mark.skipif(
+    os.name != "nt",
+    reason="Custódia POSIX exige modo compartilhado com identidade SFTP separada (root/Docker)",
+)
 def test_nonregular_incident_is_deduplicated_and_never_read(tmp_path, monkeypatch):
+    # Protocolo atual: a entrada não regular está dentro de uma tentativa concluída.
     from integracao_bd_dominio import sync
 
-    inbox = tmp_path / "inbox"
-    inbox.mkdir(mode=0o700)
-    initialize_history(inbox)
-    entry = inbox / f"{uuid4()}.snapshot.json"
+    inbox, control = _receiver(tmp_path, monkeypatch)
+    folder = inbox / ("attempt-" + uuid4().hex)
+    folder.mkdir(mode=0o700)
+    entry = folder / f"{uuid4()}.snapshot.json"
     entry.mkdir()
+    (folder / f"{entry.name}.manifest.json").write_bytes(b"{}")
+    (folder / "ready").write_bytes(b"{}")
     original_open = sync.os.open
 
     def guard(path, *args, **kwargs):
-        assert path != entry
+        assert Path(path) != entry
         return original_open(path, *args, **kwargs)
 
     monkeypatch.setattr(sync.os, "open", guard)
     for _ in range(2):
         assert sync.import_inbox(inbox, tmp_path / "panel.sqlite3") == 0
-    [row] = list_pending_incidents(inbox)
-    assert row["quarantine_status"] == "not_applicable"
-    assert row["destination"] is None
+    [record] = (control / "custody").iterdir()
+    assert sorted(child.name for child in record.iterdir()) == ["rejected.json"]
+    assert json.loads((record / "rejected.json").read_text())["reason"] == "unsafe_entry"
     assert entry.is_dir()
 
 
@@ -807,18 +844,15 @@ def test_adopts_version_one_without_changing_pending_plan(tmp_path):
 def test_lost_history_blocks_recovery_redelivery_and_retention(
     tmp_path, monkeypatch, stage, loss
 ):
-    import json
-    import os
     from datetime import UTC, datetime, timedelta
 
     from integracao_bd_dominio import incidents, maintenance, sync
+    from integracao_bd_dominio.extractor import write_snapshot
     from integracao_bd_dominio.snapshots import import_snapshot, load_snapshot
 
-    inbox = tmp_path / "inbox"
+    inbox, control = _receiver(tmp_path, monkeypatch)
     backups = tmp_path / "backups"
-    inbox.mkdir(mode=0o700)
     backups.mkdir(mode=0o700)
-    initialize_history(inbox)
     db = tmp_path / "panel.sqlite3"
     snapshot = {
         "snapshot_id": str(uuid4()),
@@ -830,15 +864,7 @@ def test_lost_history_blocks_recovery_redelivery_and_retention(
         "certificates": [],
     }
     import_snapshot(db, snapshot)
-    redelivery = {
-        **snapshot,
-        "snapshot_id": str(uuid4()),
-        "generated_at": datetime.now(UTC).isoformat(),
-    }
-    source = inbox / f"{redelivery['snapshot_id']}.snapshot.json"
-    source.write_bytes(b"synthetic invalid")
-    source.chmod(0o600)
-    os.utime(source, (1, 1))
+    source = _legacy_rejection(inbox, control, mtime=1)
 
     def interrupt(*args, **kwargs):
         raise OSError("synthetic interruption")
@@ -850,14 +876,22 @@ def test_lost_history_blocks_recovery_redelivery_and_retention(
             patch.setattr(incidents, "confirm_quarantine", interrupt)
         with pytest.raises(OSError, match="interruption"):
             sync.import_inbox(inbox, db)
-    [pending] = incidents.pending_quarantines(inbox)
-    destination = inbox / ".quarantine" / pending["destination"]
+    [pending] = incidents.pending_quarantines(control)
+    destination = control / ".quarantine" / pending["destination"]
     assert destination.exists() == (stage == "after")
-    if stage == "after":
-        source.write_text(json.dumps(redelivery))
-        source.chmod(0o600)
-    history = inbox / "incidents.sqlite3"
-    marker = inbox / "incidents.initialized"
+    # Reentrega pelo protocolo atual: tentativa nova e completa.
+    redelivery = {
+        **snapshot,
+        "snapshot_id": str(uuid4()),
+        "generated_at": datetime.now(UTC).isoformat(),
+    }
+    folder = inbox / ("attempt-" + uuid4().hex)
+    folder.mkdir(mode=0o700)
+    published = write_snapshot(redelivery, folder)
+    manifest = sync._local_pair(published, redelivery["snapshot_id"], create=True)
+    (folder / "ready").write_bytes(manifest.read_bytes())
+    history = control / "incidents.sqlite3"
+    marker = control / "incidents.initialized"
     if loss in {"database", "both"}:
         history.unlink()
     if loss in {"marker", "both"}:
@@ -869,9 +903,9 @@ def test_lost_history_blocks_recovery_redelivery_and_retention(
         (other / history.name).replace(history)
     if loss in {"empty", "corrupt"}:
         history.write_bytes(b"" if loss == "empty" else b"synthetic corruption")
+    watched = (history, marker, source, destination, published, manifest, folder / "ready")
     bytes_before = {
-        path: path.read_bytes() if path.exists() else None
-        for path in (history, marker, source, destination)
+        path: path.read_bytes() if path.exists() else None for path in watched
     }
     for action in (
         lambda: sync.import_inbox(inbox, db),
@@ -882,9 +916,10 @@ def test_lost_history_blocks_recovery_redelivery_and_retention(
         with pytest.raises((ValueError, sqlite3.DatabaseError)):
             action()
         assert {
-            path: path.read_bytes() if path.exists() else None for path in bytes_before
+            path: path.read_bytes() if path.exists() else None for path in watched
         } == bytes_before
         assert load_snapshot(db)["snapshot_id"] == snapshot["snapshot_id"]
+        assert not (control / "custody").exists()
 
 
 def test_provision_rejects_orphan_journal_and_prior_receiver_evidence(tmp_path):

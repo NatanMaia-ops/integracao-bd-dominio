@@ -2,7 +2,7 @@
 FROM python:3.12.14-slim-bookworm@sha256:392307d22300de8b5986851a12d9176dfc0fc073e65bf6523ebd7dcbeb23564e AS base
 
 # Freeze OS package resolution too. Refresh this snapshot with the base digest
-# when applying security updates. libodbc2 is a manager, not a SQL Anywhere driver.
+# when applying security updates.
 RUN printf '%s\n' \
     'Types: deb' \
     'URIs: https://snapshot.debian.org/archive/debian/20261101T000000Z/' \
@@ -40,11 +40,15 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     IBD_WEB_ENV=production \
     IBD_WEB_DATA_MODE=demo \
     FORWARDED_ALLOW_IPS=""
-RUN groupadd --gid 10001 ibd \
-    && useradd --uid 10001 --gid 10001 --no-create-home \
-        --home-dir /nonexistent --shell /usr/sbin/nologin ibd
+# Operational non-privileged A1 identities matching deploy/i25/compose.json
+RUN groupadd --gid 10001 ibd-web \
+    && groupadd --gid 10002 ibd-import \
+    && groupadd --gid 10003 ibd-inbox \
+    && useradd --uid 10001 --gid 10001 --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin ibd-web \
+    && useradd --uid 10002 --gid 10002 --groups 10001,10003 --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin ibd-import \
+    && useradd --uid 10003 --gid 10003 --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin ibd-sftp
 WORKDIR /app
-# Root owns the installed code; the runtime user can read but cannot rewrite it.
+# Root owns the installed code; runtime users can read but cannot rewrite it.
 COPY --from=builder /app/.venv /app/.venv
 USER 10001:10001
 EXPOSE 8000
@@ -52,4 +56,4 @@ STOPSIGNAL SIGTERM
 # TCP only: HTTP /health is deliberately subject to the application's HTTPS rule.
 HEALTHCHECK --interval=30s --timeout=3s --start-period=30s --retries=3 \
     CMD ["/app/.venv/bin/python", "-c", "import socket; socket.create_connection(('127.0.0.1', 8000), timeout=2).close()"]
-CMD ["/app/.venv/bin/python", "-m", "uvicorn", "integracao_bd_dominio.web:get_app", "--factory", "--host", "0.0.0.0", "--port", "8000", "--workers", "1", "--proxy-headers", "--no-server-header"]
+CMD ["/app/.venv/bin/python", "-m", "uvicorn", "integracao_bd_dominio.web:create_app", "--factory", "--host", "0.0.0.0", "--port", "8000", "--no-access-log", "--no-proxy-headers"]

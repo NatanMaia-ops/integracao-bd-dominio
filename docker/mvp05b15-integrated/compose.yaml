@@ -1,0 +1,562 @@
+{
+    "name":  "mvp05b15-20261124-r01",
+    "services":  {
+                     "init-layout":  {
+                                         "image":  "ibd-importer-lab:mvp05b15-20261124-r01-layout-fsetid-candidate",
+                                         "pull_policy":  "never",
+                                         "platform":  "linux/amd64",
+                                         "user":  "0:0",
+                                         "network_mode":  "none",
+                                         "read_only":  true,
+                                         "cap_drop":  [
+                                                          "ALL"
+                                                      ],
+                                         "security_opt":  [
+                                                              "no-new-privileges:true"
+                                                          ],
+                                         "ipc":  "none",
+                                         "restart":  "no",
+                                         "healthcheck":  {
+                                                             "disable":  true
+                                                         },
+                                         "mem_limit":  "256m",
+                                         "memswap_limit":  "256m",
+                                         "cpus":  1.0,
+                                         "pids_limit":  32,
+                                         "ulimits":  {
+                                                         "core":  {
+                                                                      "soft":  0,
+                                                                      "hard":  0
+                                                                  }
+                                                     },
+                                         "tmpfs":  [
+                                                       "/work:rw,nosuid,nodev,noexec,size=4m,uid=0,gid=0,mode=0700"
+                                                   ],
+                                         "volumes":  [
+                                                         {
+                                                             "type":  "volume",
+                                                             "source":  "receiver",
+                                                             "target":  "/receiver",
+                                                             "volume":  {
+                                                                            "nocopy":  true
+                                                                        }
+                                                         },
+                                                         {
+                                                             "type":  "volume",
+                                                             "source":  "panel",
+                                                             "target":  "/panel",
+                                                             "volume":  {
+                                                                            "nocopy":  true
+                                                                        }
+                                                         }
+                                                     ],
+                                         "logging":  {
+                                                         "driver":  "local",
+                                                         "options":  {
+                                                                         "max-size":  "10m",
+                                                                         "max-file":  "2"
+                                                                     }
+                                                     },
+                                         "profiles":  [
+                                                          "init-layout"
+                                                      ],
+                                         "cap_add":  [
+                                                         "CHOWN",
+                                                         "FOWNER",
+                                                         "DAC_OVERRIDE",
+                                                         "FSETID"
+                                                     ],
+                                         "entrypoint":  [
+                                                            "/opt/venv/bin/python",
+                                                            "-I",
+                                                            "-B",
+                                                            "/opt/lab/init-layout.py"
+                                                        ],
+                                         "command":  [
+
+                                                     ]
+                                     },
+                     "init-history":  {
+                                          "image":  "ibd-importer-lab:mvp05b15-20261124-r01-candidate",
+                                          "pull_policy":  "never",
+                                          "platform":  "linux/amd64",
+                                          "user":  "10002:10002",
+                                          "group_add":  [
+                                                            "10001",
+                                                            "10003"
+                                                        ],
+                                          "network_mode":  "none",
+                                          "read_only":  true,
+                                          "cap_drop":  [
+                                                           "ALL"
+                                                       ],
+                                          "security_opt":  [
+                                                               "no-new-privileges:true"
+                                                           ],
+                                          "ipc":  "none",
+                                          "restart":  "no",
+                                          "healthcheck":  {
+                                                              "disable":  true
+                                                          },
+                                          "mem_limit":  "256m",
+                                          "memswap_limit":  "256m",
+                                          "cpus":  1.0,
+                                          "pids_limit":  32,
+                                          "ulimits":  {
+                                                          "core":  {
+                                                                       "soft":  0,
+                                                                       "hard":  0
+                                                                   }
+                                                      },
+                                          "tmpfs":  [
+                                                        "/work:rw,nosuid,nodev,noexec,size=32m,uid=10002,gid=10002,mode=0700"
+                                                    ],
+                                          "environment":  {
+                                                              "IBD_INBOX_SENDER_UID":  "10003",
+                                                              "IBD_INBOX_SHARED_GID":  "10003",
+                                                              "IBD_RECEIVER_STATE_DIR":  "/receiver/control",
+                                                              "IBD_SQLITE_READ_GID":  "10001"
+                                                          },
+                                          "volumes":  [
+                                                          {
+                                                              "type":  "volume",
+                                                              "source":  "receiver",
+                                                              "target":  "/receiver",
+                                                              "volume":  {
+                                                                             "nocopy":  true
+                                                                         }
+                                                          }
+                                                      ],
+                                          "logging":  {
+                                                          "driver":  "local",
+                                                          "options":  {
+                                                                          "max-size":  "10m",
+                                                                          "max-file":  "2"
+                                                                      }
+                                                      },
+                                          "profiles":  [
+                                                           "init-history"
+                                                       ],
+                                          "entrypoint":  [
+                                                             "/opt/venv/bin/python",
+                                                             "-I",
+                                                             "-B",
+                                                             "-m",
+                                                             "integracao_bd_dominio.maintenance"
+                                                         ],
+                                          "command":  [
+                                                          "init-incidents",
+                                                          "--inbox",
+                                                          "/receiver/inbox"
+                                                      ]
+                                      },
+                     "importer":  {
+                                      "image":  "ibd-importer-lab:mvp05b15-20261124-r01-candidate",
+                                      "pull_policy":  "never",
+                                      "platform":  "linux/amd64",
+                                      "user":  "10002:10002",
+                                      "group_add":  [
+                                                        "10001",
+                                                        "10003"
+                                                    ],
+                                      "network_mode":  "none",
+                                      "read_only":  true,
+                                      "cap_drop":  [
+                                                       "ALL"
+                                                   ],
+                                      "security_opt":  [
+                                                           "no-new-privileges:true"
+                                                       ],
+                                      "ipc":  "none",
+                                      "restart":  "no",
+                                      "healthcheck":  {
+                                                          "disable":  true
+                                                      },
+                                      "mem_limit":  "256m",
+                                      "memswap_limit":  "256m",
+                                      "cpus":  1.0,
+                                      "pids_limit":  32,
+                                      "ulimits":  {
+                                                      "core":  {
+                                                                   "soft":  0,
+                                                                   "hard":  0
+                                                               }
+                                                  },
+                                      "tmpfs":  [
+                                                    "/work:rw,nosuid,nodev,noexec,size=32m,uid=10002,gid=10002,mode=0700"
+                                                ],
+                                      "environment":  {
+                                                          "IBD_INBOX_SENDER_UID":  "10003",
+                                                          "IBD_INBOX_SHARED_GID":  "10003",
+                                                          "IBD_RECEIVER_STATE_DIR":  "/receiver/control",
+                                                          "IBD_SQLITE_READ_GID":  "10001"
+                                                      },
+                                      "volumes":  [
+                                                      {
+                                                          "type":  "volume",
+                                                          "source":  "receiver",
+                                                          "target":  "/receiver",
+                                                          "volume":  {
+                                                                         "nocopy":  true
+                                                                     }
+                                                      },
+                                                      {
+                                                          "type":  "volume",
+                                                          "source":  "panel",
+                                                          "target":  "/panel",
+                                                          "volume":  {
+                                                                         "nocopy":  true
+                                                                     }
+                                                      }
+                                                  ],
+                                      "logging":  {
+                                                      "driver":  "local",
+                                                      "options":  {
+                                                                      "max-size":  "10m",
+                                                                      "max-file":  "2"
+                                                                  }
+                                                  },
+                                      "profiles":  [
+                                                       "importer"
+                                                   ]
+                                  },
+                     "sftp":  {
+                                  "profiles":  [
+                                                   "sftp"
+                                               ],
+                                  "image":  "sha256:bd9da1943f12496ed0cc94cb0d495f2b214d665933546843488c53f5c8850c6c",
+                                  "pull_policy":  "never",
+                                  "platform":  "linux/amd64",
+                                  "user":  "0:0",
+                                  "group_add":  [
+                                                    "10003"
+                                                ],
+                                  "network_mode":  "none",
+                                  "read_only":  true,
+                                  "cap_drop":  [
+                                                   "ALL"
+                                               ],
+                                  "cap_add":  [
+                                                  "SETGID",
+                                                  "SETUID",
+                                                  "SYS_CHROOT"
+                                              ],
+                                  "security_opt":  [
+                                                       "no-new-privileges:true"
+                                                   ],
+                                  "ipc":  "none",
+                                  "restart":  "no",
+                                  "healthcheck":  {
+                                                      "disable":  true
+                                                  },
+                                  "mem_limit":  "256m",
+                                  "memswap_limit":  "256m",
+                                  "cpus":  1.0,
+                                  "pids_limit":  32,
+                                  "ulimits":  {
+                                                  "core":  {
+                                                               "soft":  0,
+                                                               "hard":  0
+                                                           }
+                                              },
+                                  "tmpfs":  [
+                                                "/run/sshd:rw,nosuid,nodev,noexec,size=1m,uid=0,gid=0,mode=0755"
+                                            ],
+                                  "volumes":  [
+                                                  {
+                                                      "type":  "volume",
+                                                      "source":  "receiver",
+                                                      "target":  "/srv/sftp/inbox",
+                                                      "volume":  {
+                                                                     "nocopy":  true,
+                                                                     "subpath":  "inbox"
+                                                                 }
+                                                  },
+                                                  {
+                                                      "type":  "volume",
+                                                      "source":  "sftp-keys",
+                                                      "target":  "/etc/ibd-sftp/hostkeys",
+                                                      "read_only":  true,
+                                                      "volume":  {
+                                                                     "nocopy":  true,
+                                                                     "subpath":  "hostkeys"
+                                                                 }
+                                                  },
+                                                  {
+                                                      "type":  "volume",
+                                                      "source":  "sftp-keys",
+                                                      "target":  "/etc/ibd-sftp/authorized_keys",
+                                                      "read_only":  true,
+                                                      "volume":  {
+                                                                     "nocopy":  true,
+                                                                     "subpath":  "authorized_keys"
+                                                                 }
+                                                  }
+                                              ],
+                                  "logging":  {
+                                                  "driver":  "local",
+                                                  "options":  {
+                                                                  "max-size":  "10m",
+                                                                  "max-file":  "2"
+                                                              }
+                                              }
+                              },
+                     "panel":  {
+                                   "profiles":  [
+                                                    "panel"
+                                                ],
+                                   "image":  "ibd-panel-lab:mvp05b15-20261124-r01-pending-approval",
+                                   "labels":  {
+                                                  "ibd.status":  "BLOCKED_PENDING_PANEL_IMAGE_AND_SYNTHETIC_AUTH"
+                                              },
+                                   "pull_policy":  "never",
+                                   "platform":  "linux/amd64",
+                                   "user":  "10001:10001",
+                                   "network_mode":  "none",
+                                   "read_only":  true,
+                                   "cap_drop":  [
+                                                    "ALL"
+                                                ],
+                                   "security_opt":  [
+                                                        "no-new-privileges:true"
+                                                    ],
+                                   "ipc":  "none",
+                                   "restart":  "no",
+                                   "healthcheck":  {
+                                                       "disable":  true
+                                                   },
+                                   "mem_limit":  "256m",
+                                   "memswap_limit":  "256m",
+                                   "cpus":  1.0,
+                                   "pids_limit":  32,
+                                   "ulimits":  {
+                                                   "core":  {
+                                                                "soft":  0,
+                                                                "hard":  0
+                                                            }
+                                               },
+                                   "tmpfs":  [
+                                                 "/work:rw,nosuid,nodev,noexec,size=32m,uid=10001,gid=10001,mode=0700"
+                                             ],
+                                   "environment":  {
+                                                       "HOME":  "/nonexistent",
+                                                       "TMPDIR":  "/work",
+                                                       "PYTHONDONTWRITEBYTECODE":  "1",
+                                                       "IBD_WEB_ENV":  "development",
+                                                       "IBD_WEB_DATA_MODE":  "persistent",
+                                                       "IBD_SQLITE_PATH":  "/panel/painel.sqlite3",
+                                                       "IBD_WEB_PROVENANCE":  "",
+                                                       "IBD_WEB_USER":  "",
+                                                       "IBD_WEB_PASSWORD":  "",
+                                                       "IBD_WEB_SESSION_SECRET":  ""
+                                                   },
+                                   "entrypoint":  [
+                                                      "/opt/venv/bin/python",
+                                                      "-I",
+                                                      "-B",
+                                                      "-m",
+                                                      "uvicorn"
+                                                  ],
+                                   "command":  [
+                                                   "integracao_bd_dominio.web:get_app",
+                                                   "--factory",
+                                                   "--host",
+                                                   "127.0.0.1",
+                                                   "--port",
+                                                   "8000",
+                                                   "--workers",
+                                                   "1",
+                                                   "--no-proxy-headers"
+                                               ],
+                                   "volumes":  [
+                                                   {
+                                                       "type":  "volume",
+                                                       "source":  "panel",
+                                                       "target":  "/panel",
+                                                       "read_only":  true,
+                                                       "volume":  {
+                                                                      "nocopy":  true
+                                                                  }
+                                                   }
+                                               ],
+                                   "logging":  {
+                                                   "driver":  "local",
+                                                   "options":  {
+                                                                   "max-size":  "10m",
+                                                                   "max-file":  "2"
+                                                               }
+                                               }
+                               },
+                     "recover-inbox":  {
+                                           "image":  "ibd-importer-lab:mvp05b15-20261124-r01-layout-fsetid-candidate",
+                                           "pull_policy":  "never",
+                                           "platform":  "linux/amd64",
+                                           "profiles":  [
+                                                            "recover-inbox"
+                                                        ],
+                                           "user":  "10002:10002",
+                                           "group_add":  [
+                                                             "10003"
+                                                         ],
+                                           "network_mode":  "none",
+                                           "read_only":  true,
+                                           "cap_drop":  [
+                                                            "ALL"
+                                                        ],
+                                           "security_opt":  [
+                                                                "no-new-privileges:true"
+                                                            ],
+                                           "ipc":  "none",
+                                           "restart":  "no",
+                                           "healthcheck":  {
+                                                               "disable":  true
+                                                           },
+                                           "mem_limit":  "128m",
+                                           "memswap_limit":  "128m",
+                                           "cpus":  0.5,
+                                           "pids_limit":  16,
+                                           "ulimits":  {
+                                                           "core":  {
+                                                                        "soft":  0,
+                                                                        "hard":  0
+                                                                    }
+                                                       },
+                                           "tmpfs":  [
+                                                         "/tmp:rw,nosuid,nodev,noexec,size=4m,uid=10002,gid=10002,mode=0700"
+                                                     ],
+                                           "environment":  {
+                                                               "HOME":  "/nonexistent",
+                                                               "TMPDIR":  "/tmp",
+                                                               "PYTHONDONTWRITEBYTECODE":  "1"
+                                                           },
+                                           "volumes":  [
+                                                           {
+                                                               "type":  "volume",
+                                                               "source":  "receiver",
+                                                               "target":  "/receiver",
+                                                               "volume":  {
+                                                                              "nocopy":  true
+                                                                          }
+                                                           },
+                                                           {
+                                                               "type":  "volume",
+                                                               "source":  "panel",
+                                                               "target":  "/panel",
+                                                               "read_only":  true,
+                                                               "volume":  {
+                                                                              "nocopy":  true
+                                                                          }
+                                                           }
+                                                       ],
+                                           "logging":  {
+                                                           "driver":  "local",
+                                                           "options":  {
+                                                                           "max-size":  "10m",
+                                                                           "max-file":  "2"
+                                                                       }
+                                                       },
+                                           "entrypoint":  [
+                                                              "/opt/venv/bin/python",
+                                                              "-I",
+                                                              "-B",
+                                                              "/opt/lab/recover-inbox-setgid.py"
+                                                          ],
+                                           "command":  [
+
+                                                       ]
+                                       },
+                     "finalize-layout":  {
+                                             "image":  "ibd-importer-lab:mvp05b15-20261124-r01-finalize-layout-candidate",
+                                             "pull_policy":  "never",
+                                             "platform":  "linux/amd64",
+                                             "profiles":  [
+                                                              "finalize-layout"
+                                                          ],
+                                             "user":  "0:0",
+                                             "network_mode":  "none",
+                                             "read_only":  true,
+                                             "cap_drop":  [
+                                                              "ALL"
+                                                          ],
+                                             "cap_add":  [
+                                                             "CHOWN",
+                                                             "FOWNER",
+                                                             "DAC_OVERRIDE"
+                                                         ],
+                                             "security_opt":  [
+                                                                  "no-new-privileges:true"
+                                                              ],
+                                             "ipc":  "none",
+                                             "restart":  "no",
+                                             "healthcheck":  {
+                                                                 "disable":  true
+                                                             },
+                                             "mem_limit":  "128m",
+                                             "memswap_limit":  "128m",
+                                             "cpus":  0.5,
+                                             "pids_limit":  16,
+                                             "ulimits":  {
+                                                             "core":  {
+                                                                          "soft":  0,
+                                                                          "hard":  0
+                                                                      }
+                                                         },
+                                             "tmpfs":  [
+                                                           "/tmp:rw,nosuid,nodev,noexec,size=4m,uid=0,gid=0,mode=0700"
+                                                       ],
+                                             "environment":  {
+                                                                 "HOME":  "/nonexistent",
+                                                                 "TMPDIR":  "/tmp",
+                                                                 "PYTHONDONTWRITEBYTECODE":  "1"
+                                                             },
+                                             "volumes":  [
+                                                             {
+                                                                 "type":  "volume",
+                                                                 "source":  "receiver",
+                                                                 "target":  "/receiver",
+                                                                 "volume":  {
+                                                                                "nocopy":  true
+                                                                            }
+                                                             },
+                                                             {
+                                                                 "type":  "volume",
+                                                                 "source":  "panel",
+                                                                 "target":  "/panel",
+                                                                 "volume":  {
+                                                                                "nocopy":  true
+                                                                            }
+                                                             }
+                                                         ],
+                                             "logging":  {
+                                                             "driver":  "local",
+                                                             "options":  {
+                                                                             "max-size":  "10m",
+                                                                             "max-file":  "2"
+                                                                         }
+                                                         },
+                                             "entrypoint":  [
+                                                                "/opt/venv/bin/python",
+                                                                "-I",
+                                                                "-B",
+                                                                "/opt/lab/finalize-layout.py"
+                                                            ],
+                                             "command":  [
+
+                                                         ]
+                                         }
+                 },
+    "volumes":  {
+                    "receiver":  {
+                                     "external":  true,
+                                     "name":  "mvp05b15-20261124-r01-receiver"
+                                 },
+                    "panel":  {
+                                  "external":  true,
+                                  "name":  "mvp05b15-20261124-r01-panel"
+                              },
+                    "sftp-keys":  {
+                                      "external":  true,
+                                      "name":  "mvp05b15-20261124-r01-sftp-keys-pending"
+                                  }
+                }
+}

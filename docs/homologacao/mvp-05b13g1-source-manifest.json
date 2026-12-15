@@ -1,0 +1,381 @@
+﻿{
+    "manifest_type":  "candidate-wheel-source-inventory",
+    "created_date_local":  "2026-11-24",
+    "approval_status":  "NOT_APPROVED; inventory only",
+    "git":  {
+                "head":  "cd0483765d98dc5084e44622d448760d98b082fa",
+                "branch":  "fix/aud09-sap-odbc-attribute",
+                "status_scope":  "only build inputs, package tree, and sender companion files; global status not asserted"
+            },
+    "packaging":  {
+                      "project":  "integracao-bd-dominio",
+                      "version":  "0.1.0",
+                      "backend":  "uv_build",
+                      "package_layout":  "src/integracao_bd_dominio",
+                      "note":  "pyproject.toml has no explicit package include/exclude override; actual wheel contents remain subject to a later offline build and archive audit"
+                  },
+    "file_count":  43,
+    "files":  [
+                  {
+                      "path":  "pyproject.toml",
+                      "role":  "wheel-build-input",
+                      "git_status":  "clean-or-not-reported",
+                      "head_blob_sha1":  "9a56f6490a1291ee8bb4bced6ece213b34e0ddf0",
+                      "size_bytes":  552,
+                      "sha256":  "4498A73A3B9718FDC2662B102EE59930789CE6FD470CF32A5AA1D2CC3381EDA3"
+                  },
+                  {
+                      "path":  "README.md",
+                      "role":  "wheel-build-input",
+                      "git_status":  "clean-or-not-reported",
+                      "head_blob_sha1":  "911c83ed3b7dd57487213e0a43d2a98902254df1",
+                      "size_bytes":  26329,
+                      "sha256":  "8EFF34B0B145A8C8CE1BD58AAE4510ABD2E7CE51B82098AC4C8ED9AC4D7E3F0D"
+                  },
+                  {
+                      "path":  "uv.lock",
+                      "role":  "build-context-lock-not-wheel-payload",
+                      "git_status":  "clean-or-not-reported",
+                      "head_blob_sha1":  "052f84036280bbfb2dd6e8f78724091ddd428569",
+                      "size_bytes":  175833,
+                      "sha256":  "8C6671CE9A68F906D83179730DAE61E9DAF781FEBD7B0FE1E80ED0CB424B830B"
+                  },
+                  {
+                      "path":  "src/integracao_bd_dominio/__init__.py",
+                      "role":  "package-source-candidate",
+                      "git_status":  "clean-or-not-reported",
+                      "head_blob_sha1":  "30b7986f12400a5740de30bbd2f09787c9a04e5c",
+                      "size_bytes":  79,
+                      "sha256":  "789360E78A4DE1964149BA0BA0F349FDCCD0B7C8CB97E618F6A3B5D7D0F26D43"
+                  },
+                  {
+                      "path":  "src/integracao_bd_dominio/aso.py",
+                      "role":  "package-source-candidate",
+                      "git_status":  "clean-or-not-reported",
+                      "head_blob_sha1":  "bad783d1d6b98c267fc3f49b34acfd63a5ea9aa2",
+                      "size_bytes":  2183,
+                      "sha256":  "36C15103501DB4402E59BCBAED9B60A4656F5C35923B872B740FC21955057E68"
+                  },
+                  {
+                      "path":  "src/integracao_bd_dominio/aso_types.py",
+                      "role":  "package-source-candidate",
+                      "git_status":  "??",
+                      "head_blob_sha1":  null,
+                      "size_bytes":  3946,
+                      "sha256":  "216A64C7B0E97B3093B703F07F4BF61DAAA691AF8CF253662D27B486B3F485D8"
+                  },
+                  {
+                      "path":  "src/integracao_bd_dominio/config.py",
+                      "role":  "package-source-candidate",
+                      "git_status":  "clean-or-not-reported",
+                      "head_blob_sha1":  "f9891d426bb7b30dddb227a518e6995613ac184e",
+                      "size_bytes":  4566,
+                      "sha256":  "827879A6FB0F0F7E80918F95687E5ED39BB0E9D6EA38815AF617FE7D2A0527FC"
+                  },
+                  {
+                      "path":  "src/integracao_bd_dominio/consistent.py",
+                      "role":  "package-source-candidate",
+                      "git_status":  "M",
+                      "head_blob_sha1":  "afa7328c65f49296c60305109459aaaeaaf6a166",
+                      "size_bytes":  2436,
+                      "sha256":  "58242B36311285B191D54A03F49E88621A8D27632CB3463DE532EA0576AA5E41"
+                  },
+                  {
+                      "path":  "src/integracao_bd_dominio/database.py",
+                      "role":  "package-source-candidate",
+                      "git_status":  "clean-or-not-reported",
+                      "head_blob_sha1":  "8cc645874d1d71a8e5be0bcec8b07cee736f00fa",
+                      "size_bytes":  6609,
+                      "sha256":  "137AE120303609282370EA2A2199255E82F29EAABF36B75E8C682AD754BC65EF"
+                  },
+                  {
+                      "path":  "src/integracao_bd_dominio/demo_data.py",
+                      "role":  "package-source-candidate",
+                      "git_status":  "clean-or-not-reported",
+                      "head_blob_sha1":  "389610ce788e8a8f1338cd461d74c5f5b87eef56",
+                      "size_bytes":  3137,
+                      "sha256":  "1A16B87CCF71148ABA5E565BF6B89509B9E08B4C0F6FC368A3B4C774EE0992F4"
+                  },
+                  {
+                      "path":  "src/integracao_bd_dominio/employee_status.py",
+                      "role":  "package-source-candidate",
+                      "git_status":  "??",
+                      "head_blob_sha1":  null,
+                      "size_bytes":  1203,
+                      "sha256":  "AD266EDD9FEE234C6577F773AEE3D85A518C4840E5426A17230A0D465890AAC6"
+                  },
+                  {
+                      "path":  "src/integracao_bd_dominio/employees.py",
+                      "role":  "package-source-candidate",
+                      "git_status":  "M",
+                      "head_blob_sha1":  "c112dda44acf97d1f09204adb7a2ef99886acbab",
+                      "size_bytes":  2693,
+                      "sha256":  "F977E3F365CB28D0404D986907913AC29CD680A11E9B24B1012066FB7D79624C"
+                  },
+                  {
+                      "path":  "src/integracao_bd_dominio/extractor.py",
+                      "role":  "package-source-candidate",
+                      "git_status":  "M",
+                      "head_blob_sha1":  "58c842bbec0ea2a0663c036d5a382f0fc0c30fb4",
+                      "size_bytes":  7527,
+                      "sha256":  "91394C69534B7214894DF133842DE39A27FFD5500FD30829B4FED1D70AA67DEB"
+                  },
+                  {
+                      "path":  "src/integracao_bd_dominio/incidents.py",
+                      "role":  "package-source-candidate",
+                      "git_status":  "clean-or-not-reported",
+                      "head_blob_sha1":  "2653d727e717a5a29a32025f40b155c470320ec8",
+                      "size_bytes":  23139,
+                      "sha256":  "87BB8E1E742495156C40605903B4FD57350068BDDA1A8D49788DCD04E7779DCB"
+                  },
+                  {
+                      "path":  "src/integracao_bd_dominio/limits.py",
+                      "role":  "package-source-candidate",
+                      "git_status":  "clean-or-not-reported",
+                      "head_blob_sha1":  "dffa9a21babe935522081f3689cf2ac1c3ef0c9f",
+                      "size_bytes":  1565,
+                      "sha256":  "7DF71CFFC37DBB51778CCB5F944C7592BA15320FB09E73A0890D847DE2A4FA6F"
+                  },
+                  {
+                      "path":  "src/integracao_bd_dominio/maintenance.py",
+                      "role":  "package-source-candidate",
+                      "git_status":  "clean-or-not-reported",
+                      "head_blob_sha1":  "c3f7b32d94a3909528dffca4bf1572ef2fd2b780",
+                      "size_bytes":  20860,
+                      "sha256":  "206AD5BE5658FD703FBE1854F4DBD5460E47F88173018E2CB8D4B5EFDC82E37B"
+                  },
+                  {
+                      "path":  "src/integracao_bd_dominio/metadata.py",
+                      "role":  "package-source-candidate",
+                      "git_status":  "clean-or-not-reported",
+                      "head_blob_sha1":  "908290cd78eff5c5b4bd96993e1b7445798dfbbd",
+                      "size_bytes":  1651,
+                      "sha256":  "B35B30CE73147CB190856D21D4C180755AFF7615CE470378D1652B7AE16DC604"
+                  },
+                  {
+                      "path":  "src/integracao_bd_dominio/odbc_policy.py",
+                      "role":  "package-source-candidate",
+                      "git_status":  "clean-or-not-reported",
+                      "head_blob_sha1":  "94ad61e9aa487479d2d90fa42f25aade5e4cf92f",
+                      "size_bytes":  3969,
+                      "sha256":  "774F06890739993513408F17FCF4E98260C23250E91FE9981D04FCEC3AB30869"
+                  },
+                  {
+                      "path":  "src/integracao_bd_dominio/pdf_reports.py",
+                      "role":  "package-source-candidate",
+                      "git_status":  "M",
+                      "head_blob_sha1":  "d0165d43b955e0d845626e670f53742af3bc5a6f",
+                      "size_bytes":  9577,
+                      "sha256":  "9735E6EB2F125F24F4F97DF0B63ACEE534CE17095D82C87BFADE8C5D85134CBF"
+                  },
+                  {
+                      "path":  "src/integracao_bd_dominio/provenance.py",
+                      "role":  "package-source-candidate",
+                      "git_status":  "??",
+                      "head_blob_sha1":  null,
+                      "size_bytes":  7368,
+                      "sha256":  "ECE48F73B5947419F672CD6BB4B267B8D74DBB4DCCE8F81D80A646136B5BA89B"
+                  },
+                  {
+                      "path":  "src/integracao_bd_dominio/queries.py",
+                      "role":  "package-source-candidate",
+                      "git_status":  "clean-or-not-reported",
+                      "head_blob_sha1":  "818ffdf9ef78434bd87e5a21725f5412dc97b40b",
+                      "size_bytes":  1563,
+                      "sha256":  "E0A14778B4A1C6D7A55BAFBC2F8CA9CACFCD84869ADA98A06FE34C14ADB440EE"
+                  },
+                  {
+                      "path":  "src/integracao_bd_dominio/report_rules.py",
+                      "role":  "package-source-candidate",
+                      "git_status":  "M",
+                      "head_blob_sha1":  "dd5dacd48857ea5607382d599ac62adad205120f",
+                      "size_bytes":  1638,
+                      "sha256":  "3F3D301105896D1737AFA2F0A99EA2514BC6E2074FC4E25F9E1BAAFCBFDBCE37"
+                  },
+                  {
+                      "path":  "src/integracao_bd_dominio/sender.py",
+                      "role":  "package-source-candidate",
+                      "git_status":  "clean-or-not-reported",
+                      "head_blob_sha1":  "0f441451f17e8f5eb4f28b0fd24c9df12d4b4128",
+                      "size_bytes":  3656,
+                      "sha256":  "B8C1DEA6600D7FA2938F5FF65E88427A68BD70B9CCE553A639C45C7C785054EE"
+                  },
+                  {
+                      "path":  "src/integracao_bd_dominio/snapshots.py",
+                      "role":  "package-source-candidate",
+                      "git_status":  "clean-or-not-reported",
+                      "head_blob_sha1":  "7d59fddfd3c111e7e5e690b5e65524d6c53f4e7a",
+                      "size_bytes":  15950,
+                      "sha256":  "D5058AEE2E3B0AE5912067A35735D4EC6D4D4EC372917E424C71A5E2380F1BA9"
+                  },
+                  {
+                      "path":  "src/integracao_bd_dominio/static/app.css",
+                      "role":  "package-source-candidate",
+                      "git_status":  "clean-or-not-reported",
+                      "head_blob_sha1":  "0b5054b266419617b7bb12840ba4c9c7c5887343",
+                      "size_bytes":  19906,
+                      "sha256":  "9CA905DD04555D74F45F1747C2396516A0826C565574E864A7B107382BFECDC5"
+                  },
+                  {
+                      "path":  "src/integracao_bd_dominio/static/brand/continus-horizontal-dark.svg",
+                      "role":  "package-source-candidate",
+                      "git_status":  "clean-or-not-reported",
+                      "head_blob_sha1":  "d9cdef6c60ceb0471bdd2bc5804a71326c5c4c14",
+                      "size_bytes":  24080,
+                      "sha256":  "277165E146FB9EDCB099B3845FB488F26585EF4153E802003F35150727CC9F2A"
+                  },
+                  {
+                      "path":  "src/integracao_bd_dominio/static/brand/continus-horizontal-light.svg",
+                      "role":  "package-source-candidate",
+                      "git_status":  "clean-or-not-reported",
+                      "head_blob_sha1":  "dd1fcefd488cc616f0e9ce97ece89c8e09efde18",
+                      "size_bytes":  24080,
+                      "sha256":  "140C189EF56A6B6491444C92A200ED8662D57A21524D8488691AF0FB5E702FD3"
+                  },
+                  {
+                      "path":  "src/integracao_bd_dominio/static/brand/continus-stacked-dark.svg",
+                      "role":  "package-source-candidate",
+                      "git_status":  "clean-or-not-reported",
+                      "head_blob_sha1":  "0901d014d6ca7dbb0d1fea47e084f90d97d2b5eb",
+                      "size_bytes":  23708,
+                      "sha256":  "5DBEABFBEEA4B29ECD08662B395B0530B41169381EAAF1DB3A547CF909322BD1"
+                  },
+                  {
+                      "path":  "src/integracao_bd_dominio/static/brand/continus-stacked-light.svg",
+                      "role":  "package-source-candidate",
+                      "git_status":  "clean-or-not-reported",
+                      "head_blob_sha1":  "60e769b2b66f10de8bc40d1bde790686075eb3e5",
+                      "size_bytes":  23708,
+                      "sha256":  "7E67E640D517F98F5FDD8A396CD7FBC56BA8FE1B56D6744763B0A51EAAE26E0B"
+                  },
+                  {
+                      "path":  "src/integracao_bd_dominio/static/brand/continus-symbol.svg",
+                      "role":  "package-source-candidate",
+                      "git_status":  "clean-or-not-reported",
+                      "head_blob_sha1":  "56ce23dd8a6a23a1ab9e0b5067822ee316ac2630",
+                      "size_bytes":  969,
+                      "sha256":  "6229B7B87A80B351B80814F3B3C2589EC45AE412F47BBC6FFAA49F584486A734"
+                  },
+                  {
+                      "path":  "src/integracao_bd_dominio/stored_data.py",
+                      "role":  "package-source-candidate",
+                      "git_status":  "M",
+                      "head_blob_sha1":  "e8c476ddd2ca611ea69084dbce91b995fc20fc2e",
+                      "size_bytes":  4989,
+                      "sha256":  "B945A9C33588B15442C30F5188EBD1A65BBB98B45B041788074466D153C6E10C"
+                  },
+                  {
+                      "path":  "src/integracao_bd_dominio/sync.py",
+                      "role":  "package-source-candidate",
+                      "git_status":  "clean-or-not-reported",
+                      "head_blob_sha1":  "79c4a4d2c74c5318ee70dbac1a1783a22d7622b5",
+                      "size_bytes":  35365,
+                      "sha256":  "D9DBCC0BD5AF3593A285CC6A0B953B15F287B239C870FB7E24FFDC5F881D6B33"
+                  },
+                  {
+                      "path":  "src/integracao_bd_dominio/templates/asos.html",
+                      "role":  "package-source-candidate",
+                      "git_status":  "M",
+                      "head_blob_sha1":  "243bea16bb194d0eec7f95b6ae05f63a0689e21a",
+                      "size_bytes":  3717,
+                      "sha256":  "697004D4CF2981FE8ECAE9B70D1A773C8E63A4253FD11EA5102AF3CEDC3037E8"
+                  },
+                  {
+                      "path":  "src/integracao_bd_dominio/templates/base.html",
+                      "role":  "package-source-candidate",
+                      "git_status":  "M",
+                      "head_blob_sha1":  "0f7658998166a969d993f515261e20b4d348fc52",
+                      "size_bytes":  4288,
+                      "sha256":  "0CF78EC5E26C597B3F426F8D08669C33906CC159A32CF1E0E48A2D4542738596"
+                  },
+                  {
+                      "path":  "src/integracao_bd_dominio/templates/components/icons.html",
+                      "role":  "package-source-candidate",
+                      "git_status":  "clean-or-not-reported",
+                      "head_blob_sha1":  "4a3fa0f5d97749530c74113b008a7f01b96e83c2",
+                      "size_bytes":  1544,
+                      "sha256":  "5539475F54C485C13C7987AC02F97C28837EA6B7BAF9CC54424D1B207F2CA080"
+                  },
+                  {
+                      "path":  "src/integracao_bd_dominio/templates/components/status.html",
+                      "role":  "package-source-candidate",
+                      "git_status":  "clean-or-not-reported",
+                      "head_blob_sha1":  "f809fb2c2c1b7d7ed0bfef3b76eb684cbd9e5f8f",
+                      "size_bytes":  563,
+                      "sha256":  "4FC07CE886E82F2FDEEEFB9E4364F810DDA37F75D158FF8AA5106643C7044B69"
+                  },
+                  {
+                      "path":  "src/integracao_bd_dominio/templates/dashboard.html",
+                      "role":  "package-source-candidate",
+                      "git_status":  "M",
+                      "head_blob_sha1":  "ea3b772562ef7ffc0581a5f1ce92e45954ec3399",
+                      "size_bytes":  2464,
+                      "sha256":  "7832D904A6F009F1AB2F6DA153519FA7D09224740C96EC1644FFA189B1E8EBAE"
+                  },
+                  {
+                      "path":  "src/integracao_bd_dominio/templates/login.html",
+                      "role":  "package-source-candidate",
+                      "git_status":  "clean-or-not-reported",
+                      "head_blob_sha1":  "7aa304e402f6ffcabc1e60e42740f7e45e402f08",
+                      "size_bytes":  1666,
+                      "sha256":  "87485E291D36F75E3137A5974CF3BA38B7EFEF6DA4F5674779E7E3A81D407890"
+                  },
+                  {
+                      "path":  "src/integracao_bd_dominio/templates/vacations.html",
+                      "role":  "package-source-candidate",
+                      "git_status":  "clean-or-not-reported",
+                      "head_blob_sha1":  "5983a98dbe8520533e8d2c8c26fff18771912fc6",
+                      "size_bytes":  3482,
+                      "sha256":  "CB8B1AA7FDF2548DA86FDA831D77F4283676A5B98B06FA0F6CCA1901134A224B"
+                  },
+                  {
+                      "path":  "src/integracao_bd_dominio/vacations.py",
+                      "role":  "package-source-candidate",
+                      "git_status":  "clean-or-not-reported",
+                      "head_blob_sha1":  "af8b5de684c60020b2e4241dadbf614dfbdacfbf",
+                      "size_bytes":  2362,
+                      "sha256":  "EDA48DDFFDC22B8068476DD6679B32526426A340C2DDE9EF980C411058D3994C"
+                  },
+                  {
+                      "path":  "src/integracao_bd_dominio/web.py",
+                      "role":  "package-source-candidate",
+                      "git_status":  "M",
+                      "head_blob_sha1":  "1033c46b210e0b0b0ebe6a2ffc2848f18a907393",
+                      "size_bytes":  23070,
+                      "sha256":  "2BAA27DBF93F199CD0418FF746D8A98CFD129F635FFB47C1B1F4C65F6BD0469C"
+                  },
+                  {
+                      "path":  "scripts/lab_sender.py",
+                      "role":  "runtime-companion-outside-wheel",
+                      "git_status":  "M",
+                      "head_blob_sha1":  "058276d727d7c2bbff134a4e42789f62bc588321",
+                      "size_bytes":  31025,
+                      "sha256":  "E26A2D833C3A0DF57D796E98905CFF7606C7A467739E680C210F4CEE2F933BBF"
+                  },
+                  {
+                      "path":  "scripts/lab_sender_protected.py",
+                      "role":  "runtime-companion-outside-wheel",
+                      "git_status":  "??",
+                      "head_blob_sha1":  null,
+                      "size_bytes":  8583,
+                      "sha256":  "8DD3F751BF2A9A2BAF79171162BCD6ED7BBBE8566FAAEF1351298A9AFC89EF92"
+                  }
+              ],
+    "excluded_generated_paths":  [
+                                     "src/integracao_bd_dominio/__pycache__"
+                                 ],
+    "exclusions":  [
+                       "tests/",
+                       "dist/",
+                       ".venv/",
+                       "bytecode and __pycache__",
+                       "credentials/secrets by filename and extension",
+                       "operational state and local databases"
+                   ],
+    "limitations":  [
+                        "No build executed; manifest hashes identify current local bytes only.",
+                        "Git dirtiness means this candidate is not a clean commit release.",
+                        "Hash and inventory do not approve source provenance, wheel, runtime, or release.",
+                        "The access-denied .pytest-local-temp directory was not inspected."
+                    ]
+}

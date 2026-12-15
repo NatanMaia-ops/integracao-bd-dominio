@@ -64,7 +64,7 @@ def _remote_connection_parameters(
             tls,
         ]
     )
-    return connection_string, {"autocommit": False, "timeout": policy.login_seconds}
+    return connection_string, {"timeout": policy.login_seconds}
 
 
 def open_remote_connection(
@@ -111,15 +111,19 @@ def _verified_remote_session(
     operation_failed = True
     try:
         try:
-            # A leitura de propriedades deve terminar antes de configurar SNAPSHOT.
+            autocommit = connection.autocommit
+            if type(autocommit) is not bool:
+                raise RuntimeError("Comportamento de autocommit ODBC indeterminado.")
             try:
                 _verify_remote_session(connection, policy)
             finally:
-                connection.rollback()
+                if autocommit is False:
+                    connection.rollback()
             try:
                 yield connection
             finally:
-                connection.rollback()
+                if autocommit is False:
+                    connection.rollback()
         except Exception:  # noqa: BLE001, S110 - descarta o diagnóstico ODBC sensível
             pass
         else:

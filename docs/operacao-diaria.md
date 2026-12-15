@@ -144,7 +144,7 @@ O teste offline usa conexões e transportes simulados. Os ensaios conectados
 comum. Consulte as condições de execução e evidências no README; aprovação
 offline não autoriza marcar os sinalizadores operacionais como verificados.
 
-A extração simulada usa uma conexão nova com autocommit desativado. Configura SNAPSHOT pelo atributo ODBC `SQL_ATTR_TXN_ISOLATION` (valor 32 do SQL Anywhere) e consulta `CONNECTION_PROPERTY('isolation_level')` após a configuração, antes da leitura e após as consultas. Uma resposta diferente de `snapshot` interrompe a extração. O fluxo exige `rollback` e fechamento antes do SFTP. O código não executa transação de escrita nem habilita `allow_snapshot_isolation`. A consistência sob concorrência e a limpeza real da sessão ainda exigem validação em laboratório isolado. **AUD-09 continua pendente de teste real controlado.** Configure `IBD_DB_SNAPSHOT_ISOLATION_VERIFIED=yes` somente após essa comprovação.
+A extração usa uma conexão nova com autocommit desativado. Configura SNAPSHOT pelo atributo específico `SA_SQL_ATTR_TXN_ISOLATION` (1908) e pelo valor `SA_SQL_TXN_SNAPSHOT` (32), definidos no `saodbc.h` do SDK SQL Anywhere 17. Consulta `CONNECTION_PROPERTY('isolation_level')` após a configuração, antes da leitura e após as consultas. Uma resposta diferente de `snapshot` interrompe a extração. O fluxo exige `rollback` e fechamento antes do SFTP. O código não executa transação de escrita nem habilita `allow_snapshot_isolation`. A consistência sob concorrência e a limpeza real da sessão ainda exigem validação em laboratório isolado. **AUD-09 continua pendente de teste real controlado.** Configure `IBD_DB_SNAPSHOT_ISOLATION_VERIFIED=yes` somente após essa comprovação.
 
 ## VPS: agendamento proposto
 

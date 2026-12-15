@@ -1,0 +1,48 @@
+services:
+  https-receiver:
+    cpus: 0.75
+    mem_limit: 512m
+    pids_limit: 64
+    labels:
+      com.ibd.environment: staging
+      com.ibd.project: ibd-staging
+
+  web:
+    cpus: 0.75
+    mem_limit: 512m
+    pids_limit: 128
+    labels:
+      com.ibd.environment: staging
+      com.ibd.project: ibd-staging
+
+  importer:
+    cpus: 0.75
+    mem_limit: 512m
+    pids_limit: 64
+    labels:
+      com.ibd.environment: staging
+      com.ibd.project: ibd-staging
+
+  ingestion-maintenance:
+    cpus: 0.50
+    mem_limit: 256m
+    pids_limit: 32
+    labels:
+      com.ibd.environment: staging
+      com.ibd.project: ibd-staging
+
+  identity-backup:
+    cpus: 0.50
+    mem_limit: 256m
+    pids_limit: 64
+    labels:
+      com.ibd.environment: staging
+      com.ibd.project: ibd-staging
+
+  maintenance:
+    cpus: 0.75
+    mem_limit: 512m
+    pids_limit: 64
+    labels:
+      com.ibd.environment: staging
+      com.ibd.project: ibd-staging

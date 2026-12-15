@@ -1,0 +1,176 @@
+name: Build and Publish GHCR
+
+on:
+  push:
+    branches:
+      - integration/devops-baseline
+      - main
+      - feature/multiempresa
+      - perf/perf-01-pos-me06
+      - feature/ux01-admin-permissions
+      - feature/ux02-operational-notices
+      - feature/ux03-company-identification
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-publish:
+    name: Build, Smoke & Publish (linux/amd64)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      actions: read
+      packages: write
+      id-token: write
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Build local image for smoke tests (linux/amd64)
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: Dockerfile
+          platforms: linux/amd64
+          load: true
+          push: false
+          tags: ibd-ci-smoke:sha-${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Set up uv and Python 3.12 for smoke runner
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.12.16"
+          python-version: "3.12.14"
+          enable-cache: true
+          cache-dependency-glob: "uv.lock"
+
+      - name: Install locked smoke dependencies
+        run: uv sync --locked --no-install-project --only-group dev
+
+      - name: Run synthetic A1 operational smoke test on local image
+        run: |
+          set -euo pipefail
+          IMAGE="ibd-ci-smoke:sha-${{ github.sha }}"
+
+          # 1. Verify non-privileged A1 UIDs/GIDs and absence of sensitive/test files
+          docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
+            "$IMAGE" python -c "
+          import os, grp, pwd
+          from pathlib import Path
+          import integracao_bd_dominio.web as w
+          import integracao_bd_dominio.https_runtime as hr
+          import integracao_bd_dominio.sync as s
+          import integracao_bd_dominio.maintenance as m
+
+          assert os.getuid() == 10001 and os.getgid() == 10001
+          assert pwd.getpwuid(10001).pw_name == 'ibd-web'
+          assert pwd.getpwuid(10002).pw_name == 'ibd-import'
+          assert pwd.getpwuid(10003).pw_name == 'ibd-sftp'
+          assert grp.getgrgid(10001).gr_name == 'ibd-web'
+          assert grp.getgrgid(10002).gr_name == 'ibd-import'
+          assert grp.getgrgid(10003).gr_name == 'ibd-inbox'
+          assert Path('/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf').is_file()
+          static_dir = Path(w.__file__).resolve().parent / 'static'
+          assert (static_dir / 'fonts' / 'InterVariable.woff2').is_file()
+          assert callable(w.create_app) and callable(hr.create_app)
+          app_root = Path('/app')
+          for forbidden in ('tests', 'scripts', 'artifacts', 'experiments', '.env', '.git'):
+              assert not (app_root / forbidden).exists(), f'forbidden path present: {forbidden}'
+          print('IMAGE_CONTRACT_SMOKE=PASS')
+          "
+
+          # 2. Verify full A1 operational flow (receiver + importer + web + maintenance) via deploy/i25/compose.json and Easypanel compose
+          uv run --no-sync python scripts/devops/smoke_a1_compose.py --image "$IMAGE"
+          uv run --no-sync python scripts/devops/smoke_a1_compose.py --image "$IMAGE" --compose-file deploy/staging/compose.easypanel.yml
+
+      - name: Wait for mandatory CI approval for this SHA
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          for i in $(seq 1 60); do
+            conclusion=$(gh api "repos/${{ github.repository }}/actions/runs?head_sha=${{ github.sha }}&per_page=20" \
+              --jq '[.workflow_runs[] | select(.name == "CI" and .status == "completed")][0].conclusion // ""')
+            if [ "$conclusion" = "success" ]; then
+              echo "CI_GATE=PASS (sha=${{ github.sha }})"
+              exit 0
+            elif [ -n "$conclusion" ]; then
+              echo "CI_GATE=FAIL (conclusion=$conclusion, sha=${{ github.sha }})"
+              exit 1
+            fi
+            echo "Waiting for CI completion on ${{ github.sha }} ($i/60)..."
+            sleep 15
+          done
+          echo "CI_GATE=TIMEOUT (sha=${{ github.sha }})"
+          exit 1
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extract OCI metadata (SHA tag only, no latest)
+        id: meta
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        with:
+          images: ghcr.io/natanmaia-ops/integracao-bd-dominio
+          tags: |
+            type=raw,value=sha-${{ github.sha }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/NatanMaia-ops/integracao-bd-dominio
+            org.opencontainers.image.revision=${{ github.sha }}
+
+      - name: Build and push image to GHCR with SBOM and provenance
+        id: push
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: Dockerfile
+          platforms: linux/amd64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          sbom: true
+          provenance: true
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Verify published GHCR digest matches homologated A1 runtime
+        run: |
+          set -euo pipefail
+          DIGEST="${{ steps.push.outputs.digest }}"
+          PUBLISHED_REF="ghcr.io/natanmaia-ops/integracao-bd-dominio@${DIGEST}"
+          echo "PUBLISHED_IMAGE=ghcr.io/natanmaia-ops/integracao-bd-dominio:sha-${{ github.sha }}"
+          echo "PUBLISHED_DIGEST=$DIGEST"
+          docker buildx imagetools inspect "$PUBLISHED_REF"
+          docker pull "$PUBLISHED_REF"
+          uv run --no-sync python scripts/devops/smoke_a1_compose.py --image "$PUBLISHED_REF"
+          echo "PUBLISHED_ARTIFACT_HOMOLOGATION=PASS ($PUBLISHED_REF)"
+
+  deploy-staging:
+    name: Trigger Staging CD (integration/devops-baseline)
+    needs: build-and-publish
+    permissions:
+      contents: write
+      actions: read
+      packages: read
+    if: >-
+      github.ref == 'refs/heads/integration/devops-baseline' &&
+      github.event_name != 'pull_request' &&
+      vars.STAGING_CD_ENABLED == 'true'
+    uses: ./.github/workflows/deploy-staging.yml
+    with:
+      target_sha: ${{ github.sha }}
+    secrets: inherit

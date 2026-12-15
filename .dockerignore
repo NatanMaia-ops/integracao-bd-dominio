@@ -25,6 +25,11 @@ src/integracao_bd_dominio/static/*
 !src/integracao_bd_dominio/static/brand/
 src/integracao_bd_dominio/static/brand/*
 !src/integracao_bd_dominio/static/brand/*.svg
+!src/integracao_bd_dominio/static/fonts/
+src/integracao_bd_dominio/static/fonts/*
+!src/integracao_bd_dominio/static/fonts/*.woff2
+!src/integracao_bd_dominio/static/fonts/OFL.txt
+!src/integracao_bd_dominio/static/fonts/README.md
 
 # Defense in depth inside otherwise allowed directories.
 **/.env*
