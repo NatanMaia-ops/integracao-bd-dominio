@@ -19,7 +19,7 @@ from reportlab.platypus import (
 )
 
 from integracao_bd_dominio.aso_types import type_label
-from integracao_bd_dominio.company_identity import format_cnpj
+from integracao_bd_dominio.company_identity import company_label, format_cnpj
 from integracao_bd_dominio.limits import ReportLimitError, data_limits
 from integracao_bd_dominio.provenance import (
     aso_readiness_text,
@@ -93,6 +93,7 @@ def render_report(
     metadata: ReportMetadata | None = None,
     unknown_employee_count=0,
     filters=(),
+    grouped_by_company=False,
 ):
     """Retorna bytes PDF; nenhuma informação de pessoas é registrada em disco."""
     if kind not in {"vacations", "asos"}:
@@ -198,22 +199,36 @@ def render_report(
     if not rows:
         story.append(Paragraph("Nenhum registro para os filtros selecionados.", normal))
     else:
-        groups = (
-            [(None, rows)]
-            if kind == "asos"
-            else [
+        if kind == "asos" and grouped_by_company:
+            groups_by_company: dict[int, tuple[str, list[dict]]] = {}
+            for row in rows:
+                cid = row["company_id"]
+                if cid not in groups_by_company:
+                    groups_by_company[cid] = (
+                        company_label({
+                            "id": cid,
+                            "name": row.get("company", ""),
+                            "cnpj": row.get("company_cnpj"),
+                        }),
+                        [],
+                    )
+                groups_by_company[cid][1].append(row)
+            groups = list(groups_by_company.values())
+        elif kind == "asos":
+            groups = [(None, rows)]
+        else:
+            groups = [
                 (label, [row for row in rows if vacation_group(row) == label])
                 for label in (
                     "Programadas",
                     "Usufruto não classificado",
                 )
             ]
-        )
         for label, group_rows in groups:
             if not group_rows:
                 continue
             if label:
-                story.append(Paragraph(label, heading))
+                story.append(Paragraph(_text(label), heading))
             headers = (
                 [
                     "Empresa",

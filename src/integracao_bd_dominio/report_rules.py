@@ -9,6 +9,7 @@ UNKNOWN_EXPIRED_STATUS = "situação funcional desconhecida"
 OPEN_VACATION_STATUS_CODE = 1
 CLOSED_VACATION_STATUS_CODES = frozenset({3})
 ASO_VIEW_MODES = frozenset({"historico", "controle"})
+ASO_SCOPES = frozenset({"all"})
 
 
 def validate_full_aso_mode(value):
@@ -50,6 +51,14 @@ def aso_status(row, today):
     return "fora da janela"
 
 
+def normalize_aso_scope(value) -> str:
+    if value is None or value == "":
+        return ""
+    if type(value) is not str or value not in ASO_SCOPES:
+        raise ValueError("Escopo de consulta de ASO inválido")
+    return value
+
+
 def normalize_aso_view(value) -> str:
     if value is None or value == "":
         return "historico"
@@ -64,7 +73,7 @@ def select_latest_aso_per_type(rows, *, type_identity_fn):
     for row in rows:
         raw_id = row.get("id")
         if isinstance(raw_id, tuple) and len(raw_id) >= 2:
-            employee_key = raw_id[:2]
+            employee_key = (row.get("company_id"), raw_id[:2])
         else:
             employee_key = (row.get("company_id"), row.get("employee"))
         group_key = (employee_key, type_identity_fn(row.get("type")))
