@@ -130,6 +130,15 @@ Resultado: **54 aprovados, 0 falhas, 1 aviso de depreciação relacionado à int
 - Permanecem pendentes a revisão das pendências de isolamento de rede e o comportamento após recriação/reagendamento dos serviços, incluindo a rota legada de fallback na porta 8080.
 - Os critérios de aceitação originais deste documento permanecem como histórico e não são considerados todos aprovados por esta atualização.
 
+### Pendências preexistentes de CI (fora do escopo do AUTH-01)
+
+O PR #5 permanece aberto. Os dois checks abaixo constam como falhos, mas são preexistentes ao commit do AUTH-01 (`d2c78f2`) e não serão tratados neste incremento para evitar ampliação de escopo e mudanças de segurança desnecessárias:
+
+- **Lint (Ruff — informativo):** o job `CI / Lint (Ruff - informativo)` falha com erros preexistentes no repositório ao executar `ruff check --isolated src/ tests/ scripts/`; `tests/test_auth01_client_ip_proxy.py` passa isoladamente sem erros. O job é informativo e fica registrado como débito técnico para tarefa independente.
+- **Secret Scan (Gitleaks):** o job `CI / Secret Scan (Gitleaks)` aponta nove achados da regra `generic-api-key` em arquivos de teste preexistentes dos commits `e11854f` e `7cea6d6`, sem achados no commit do AUTH-01 nem nos arquivos adicionados por ele. A investigação desses achados e qualquer eventual decisão sobre allowlist de segurança ficam registradas para investigação própria, separada do AUTH-01.
+
+Os testes automatizados, mesmo aprovados nas plataformas Ubuntu e Windows, não substituem a **validação funcional independente em produção com duas origens de tráfego real**, que continua pendente e é condição para encerrar o AUTH-01.
+
 ## Referências relacionadas
 
 - [Estado atual](../ESTADO-ATUAL.md)
